@@ -13,3 +13,6 @@ google-services.json
 
 # Leftover of the default counter-app test.
 example/test/
+
+# Demo apps for the screenshots; they live only on GitHub.
+showcase/

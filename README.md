@@ -214,7 +214,17 @@ Firebase: run `flutterfire configure` (it needs the Firebase CLI) or add
 `google-services.json` and the `com.google.gms.google-services` Gradle plugin manually.
 
 The default small icon is your launcher icon, which most devices draw as a plain square.
-Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_notify'`.
+Add a white-on-transparent drawable, pass `androidSmallIcon: '@drawable/ic_notify'`, and
+name it in `AndroidManifest.xml`, inside `<application>`:
+
+```xml
+<meta-data
+    android:name="com.google.firebase.messaging.default_notification_icon"
+    android:resource="@drawable/ic_notify" />
+```
+
+Do not skip the manifest part: without it, release builds remove the icon as unused and
+**no notification is shown**. It also sets the icon of messages that Firebase shows itself.
 
 ## Limitations (0.5.0)
 
