@@ -1,3 +1,11 @@
+## 0.3.1
+
+- A notification with a network image appears immediately; the image is added silently
+  when its download finishes. Before, a slow connection delayed it by up to 10 seconds.
+- A long `body` expands to its full length.
+- Pushes can carry `data.notification_id`, so that the app can `cancel()` them and the
+  server can replace them.
+
 ## 0.3.0
 
 - **Images:** `show(image: NotifyImage.network(...))`, `.asset`, `.memory`; pushes use

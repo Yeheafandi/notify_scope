@@ -53,7 +53,11 @@ class _FakeLocal implements LocalNotifications {
     String? payload,
     Uint8List? picture,
     List<NotifyAction> actions = const [],
+    bool onlyAlertOnce = false,
   }) async => shown.add((id: id, channel: effectiveChannelId, title: title));
+
+  @override
+  Future<bool> isShowing(int id, {String? title, String? body}) async => true;
 
   @override
   Future<void> cancel(int id) async {}

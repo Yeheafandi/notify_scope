@@ -2,7 +2,7 @@ name: notify_scope
 description: >-
   One widget that manages Android notifications: channels, FCM topics and tap
   routing, and re-applies runtime values such as the user's language or preferences.
-version: 0.3.0
+version: 0.3.1
 repository: https://github.com/Yeheafandi/notify_scope
 issue_tracker: https://github.com/Yeheafandi/notify_scope/issues
 topics:

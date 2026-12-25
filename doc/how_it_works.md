@@ -36,5 +36,8 @@ reads it back to display data-only messages.
 - On the same phone with real FCM messages: data-only messages with image and buttons with
   the app open, in the background and with its process ended; notification messages and
   their taps; moving from one topic to another when the language changes.
+- Also with real messages, and a picture that takes 8 seconds to load: the text appears
+  first and the picture is added later (app open, process ended); a notification that was
+  swiped away, cancelled or replaced meanwhile does not come back.
 - **Not verified here:** the Android 13+ permission dialog and other manufacturers' phones.
   Use the checklist in `SETUP_AR.md` on a real device.

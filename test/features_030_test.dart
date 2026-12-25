@@ -157,18 +157,33 @@ void main() {
       });
     }
 
-    testWidgets('cancelAll and cancel drop the notification', (tester) async {
+    testWidgets('the notification is visible before its image', (tester) async {
       slowLoader();
       final notify = await pumpScope(tester);
-      unawaited(notify.show('general', title: 'a', image: image));
-      unawaited(notify.show('general', title: 'b', image: image, id: 5));
+      await notify.show('general', title: 'a', image: image);
+      expect(notifications.shown.single.hasImage, isFalse);
+      loads.single.complete(Uint8List(1));
+      await tester.pumpAndSettle();
+      expect(notifications.shown.single.hasImage, isTrue);
+    });
+
+    testWidgets('an image does not bring back a notification that is gone', (
+      tester,
+    ) async {
+      slowLoader();
+      final notify = await pumpScope(tester);
+      await notify.show('general', title: 'tapped', image: image);
+      await notify.show('general', title: 'one', image: image, id: 5);
+      await notify.show('general', title: 'all', image: image);
+      notifications.tap(notifications.shown.first);
       await notify.cancel(5);
+      loads[0].complete(Uint8List(1));
       loads[1].complete(Uint8List(1));
       await tester.pumpAndSettle();
-      expect(notifications.shown, isEmpty);
+      expect(notifications.shown.single.title, 'all');
 
       await notify.cancelAll();
-      loads[0].complete(Uint8List(1));
+      loads[2].complete(Uint8List(1));
       await tester.pumpAndSettle();
       expect(notifications.shown, isEmpty);
     });
@@ -176,7 +191,7 @@ void main() {
     testWidgets('a newer notification with the same id wins', (tester) async {
       slowLoader();
       final notify = await pumpScope(tester);
-      unawaited(notify.show('general', title: 'old', image: image, id: 5));
+      await notify.show('general', title: 'old', image: image, id: 5);
       await notify.show('general', title: 'new', id: 5);
       loads.single.complete(Uint8List(1));
       await tester.pumpAndSettle();
@@ -241,6 +256,7 @@ void main() {
         title: 'a',
         image: const NotifyImage.network('https://example.com/a.png'),
       );
+      await tester.pumpAndSettle();
       expect(notifications.shown.single.hasImage, isFalse);
       expect(errors.single, contains('404'));
     });
@@ -285,6 +301,32 @@ void main() {
       );
       await tester.pump(kImageTimeout);
       expect(error, isA<TimeoutException>());
+    });
+  });
+
+  group('server-chosen id', () {
+    testWidgets('lets the app cancel and the server replace', (tester) async {
+      notifications = NotifyScopeTester.install(firebase: true);
+      final notify = await pumpScope(tester);
+      notifications
+        ..receive({'title': 'old', 'notification_id': '42'})
+        ..receive({'title': 'other'});
+      await tester.pumpAndSettle();
+      notifications.receive({'title': 'new', 'notification_id': '42'});
+      await tester.pumpAndSettle();
+      expect(notifications.shown.map((n) => n.title), ['new', 'other']);
+
+      await notify.cancel(42);
+      expect(notifications.shown.single.title, 'other');
+    });
+
+    test('is ignored when it is not a 32-bit number', () {
+      int? idOf(String raw) => MessageContent.from(
+        RemoteMessage(data: {'title': 'a', 'notification_id': raw}),
+      )!.id;
+      expect(idOf('42'), 42);
+      expect(idOf('order-42'), isNull);
+      expect(idOf('99999999999'), isNull);
     });
   });
 
@@ -334,6 +376,34 @@ void main() {
       );
       expect(notifications.shown.single.hasImage, isFalse);
     });
+
+    for (final sameText in [true, false]) {
+      test('a late image does not undo a newer message with the same number '
+          '(same text: $sameText)', () async {
+        final image = Completer<Uint8List>();
+        Future<void> receive(Map<String, String> data) => showBackgroundMessage(
+          RemoteMessage(data: {'channel': 'orders', ...data}),
+          local: NotifyScopeServices.instance.local,
+          store: store,
+          loadImage: (_) => image.future,
+        );
+        final old = receive({
+          'title': 'old',
+          'notification_id': '42',
+          'image': 'https://example.com/a.png',
+        });
+        await pumpEventQueue();
+        expect(notifications.shown.single.title, 'old');
+        final title = sameText ? 'old' : 'new';
+        await receive({'title': title, 'notification_id': '42', 'v': '2'});
+        image.complete(Uint8List(1));
+        await old;
+        final shown = notifications.shown.single;
+        expect(shown.title, title);
+        expect(shown.data['v'], '2');
+        expect(shown.hasImage, isFalse);
+      });
+    }
   });
 
   // What the real plugin receives, through its method channel.
@@ -384,6 +454,44 @@ void main() {
       expect(actions.map((a) => a['id']), ['track', 'keep']);
       expect(actions.map((a) => a['showsUserInterface']), [true, true]);
       expect(actions.map((a) => a['cancelNotification']), [true, false]);
+    });
+
+    test('a long body expands; a late picture does not alert again', () async {
+      final local = FlnLocalNotifications();
+      Future<Map> send({Uint8List? picture, bool again = false}) async {
+        await local.show(
+          id: 1,
+          effectiveChannelId: 'c',
+          channelName: 'C',
+          importance: NotifyImportance.high,
+          body: 'long text',
+          picture: picture,
+          onlyAlertOnce: again,
+        );
+        return (calls.last.arguments as Map)['platformSpecifics'] as Map;
+      }
+
+      final text = await send();
+      expect((text['styleInformation'] as Map)['bigText'], 'long text');
+      expect(text['onlyAlertOnce'], isFalse);
+      final picture = await send(picture: Uint8List(1), again: true);
+      expect(picture['onlyAlertOnce'], isTrue);
+    });
+
+    test('recognises its own notification by number and text', () async {
+      final long = 'x' * 3000;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => [
+          {'id': 1, 'title': 'new', 'body': null},
+          {'id': 2, 'title': 't', 'body': long.substring(0, 1024)},
+        ],
+      );
+      final local = FlnLocalNotifications();
+      expect(await local.isShowing(1, title: 'new'), isTrue);
+      expect(await local.isShowing(1, title: 'old'), isFalse);
+      expect(await local.isShowing(2, title: 't', body: long), isTrue);
+      expect(await local.isShowing(3, title: 'new'), isFalse);
     });
 
     test('cancels and reads the launching button', () async {

@@ -35,7 +35,12 @@ abstract class LocalNotifications {
     String? payload,
     Uint8List? picture,
     List<NotifyAction> actions,
+    bool onlyAlertOnce,
   });
+
+  /// Whether notification [id] is still in the notification shade with this
+  /// text: another message may have replaced it, even from another isolate.
+  Future<bool> isShowing(int id, {String? title, String? body});
 
   Future<void> cancel(int id);
 
@@ -135,6 +140,7 @@ class FlnLocalNotifications implements LocalNotifications {
     String? payload,
     Uint8List? picture,
     List<NotifyAction> actions = const <NotifyAction>[],
+    bool onlyAlertOnce = false,
   }) async {
     final bitmap = picture == null ? null : ByteArrayAndroidBitmap(picture);
     await _plugin.show(
@@ -149,13 +155,17 @@ class FlnLocalNotifications implements LocalNotifications {
           priority: importance.toPriority(),
           // A thumbnail when collapsed, the whole picture when expanded.
           largeIcon: bitmap,
-          styleInformation: bitmap == null
-              ? null
-              : BigPictureStyleInformation(
+          // Without a picture, a long body expands to its full length.
+          styleInformation: bitmap != null
+              ? BigPictureStyleInformation(
                   bitmap,
                   summaryText: body,
                   hideExpandedLargeIcon: true,
-                ),
+                )
+              : body == null
+              ? null
+              : BigTextStyleInformation(body),
+          onlyAlertOnce: onlyAlertOnce,
           actions: <AndroidNotificationAction>[
             for (final action in actions)
               AndroidNotificationAction(
@@ -171,6 +181,25 @@ class FlnLocalNotifications implements LocalNotifications {
       ),
       payload: payload,
     );
+  }
+
+  @override
+  Future<bool> isShowing(int id, {String? title, String? body}) async {
+    Future<bool> check() async => (await _plugin.getActiveNotifications()).any(
+      (n) => n.id == id && _sameText(n.title, title) && _sameText(n.body, body),
+    );
+    if (await check()) return true;
+    // Android posts notifications asynchronously: one posted a moment ago may
+    // not be listed yet.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    return check();
+  }
+
+  /// Android cuts very long texts (at 1024 characters or more).
+  static bool _sameText(String? shown, String? posted) {
+    final a = shown ?? '';
+    final b = posted ?? '';
+    return a == b || (a.length >= 1024 && b.startsWith(a));
   }
 
   @override

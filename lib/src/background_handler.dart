@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'background_config.dart';
 import 'local_notifications.dart';
 import 'message_content.dart';
+import 'notice.dart';
 import 'notify_image.dart';
 import 'payload.dart';
 import 'plugin_registrant.dart';
@@ -19,8 +20,9 @@ import 'store.dart';
 ///   (on the channel named in `android.notification.channel_id`), so nothing
 ///   is done here;
 /// * data-only messages are displayed locally from `data.title`, `data.body`,
-///   `data.image` and `data.actions` on the channel named in `data.channel`
-///   (logical or effective id), using the snapshot persisted by `NotifyScope`.
+///   `data.image`, `data.actions` and `data.notification_id` on the channel
+///   named in `data.channel` (logical or effective id), using the snapshot
+///   persisted by `NotifyScope`.
 @pragma('vm:entry-point')
 Future<void> notifyScopeBackgroundHandler(RemoteMessage message) async {
   if (message.notification != null) return;
@@ -31,9 +33,13 @@ Future<void> notifyScopeBackgroundHandler(RemoteMessage message) async {
     message,
     local: FlnLocalNotifications(),
     store: const SharedPrefsNotifyStore(),
-    loadImage: loadNotifyImage,
+    loadImage: loadNotifyImageInBackground,
   );
 }
+
+/// The newest message per notification id. Firebase hands over messages that
+/// arrived while the app was starting all at once, so they run side by side.
+final Map<int, Object> _latest = <int, Object>{};
 
 /// The part of [notifyScopeBackgroundHandler] that can run in tests.
 Future<void> showBackgroundMessage(
@@ -50,27 +56,32 @@ Future<void> showBackgroundMessage(
   final target = config.resolve(content.channel);
   if (target == null) return;
 
-  Uint8List? picture;
-  final image = content.image;
-  if (image != null) {
-    try {
-      picture = await loadImage(image);
-    } catch (error) {
-      // Better a notification without its picture than none.
-      debugPrint('[NotifyScope] Notification shown without its image: $error');
-    }
-  }
+  final id = content.id ?? nextNotificationId();
+  final ticket = _latest[id] = Object();
+  bool isCurrent() => identical(_latest[id], ticket);
 
-  await local.initialize(smallIcon: config.smallIcon);
-  await local.show(
-    id: nextNotificationId(),
-    effectiveChannelId: target.effectiveId,
-    channelName: target.name,
-    importance: target.importance,
+  final notice = Notice(
+    id: id,
+    target: target,
     title: content.title,
     body: content.body,
     payload: encodePayload(content.data),
-    picture: picture,
     actions: content.actions,
   );
+  try {
+    await local.initialize(smallIcon: config.smallIcon);
+    if (!isCurrent()) return;
+    await notice.post(local);
+
+    final image = content.image;
+    if (image == null) return;
+    try {
+      final picture = await loadImage(image);
+      await notice.addPicture(local, picture, isCurrent: isCurrent);
+    } catch (error) {
+      debugPrint('[NotifyScope] Notification left without its image: $error');
+    }
+  } finally {
+    if (isCurrent()) _latest.remove(id);
+  }
 }

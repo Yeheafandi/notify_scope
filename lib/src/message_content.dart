@@ -9,6 +9,7 @@ import 'notify_image.dart';
 /// the background handler so both read messages the same way.
 class MessageContent {
   const MessageContent({
+    required this.id,
     required this.title,
     required this.body,
     required this.channel,
@@ -17,6 +18,10 @@ class MessageContent {
     required this.data,
   });
 
+  /// Chosen by the server in `data.notification_id`, so that the app can cancel
+  /// the notification or a later message can replace it. Null when absent or
+  /// not a 32-bit number.
+  final int? id;
   final String? title;
   final String? body;
 
@@ -36,7 +41,9 @@ class MessageContent {
 
     final imageUrl =
         notification?.android?.imageUrl ?? data['image']?.toString() ?? '';
+    final id = int.tryParse(data['notification_id']?.toString() ?? '');
     return MessageContent(
+      id: id == null || id != id.toSigned(32) ? null : id,
       title: title,
       body: body,
       channel: notification?.android?.channelId ?? data['channel']?.toString(),

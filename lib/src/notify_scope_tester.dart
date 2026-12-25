@@ -31,6 +31,9 @@ class ShownNotification {
   final String? title;
   final String? body;
   final Map<String, dynamic> data;
+
+  /// A network image is added just after the notification appears: pump once
+  /// more before checking.
   final bool hasImage;
   final List<NotifyAction> actions;
 }
@@ -140,21 +143,28 @@ class _TesterLocal implements LocalNotifications {
     String? payload,
     Uint8List? picture,
     List<NotifyAction> actions = const <NotifyAction>[],
+    bool onlyAlertOnce = false,
   }) async {
-    shown
-      ..removeWhere((n) => n.id == id)
-      ..add(
-        ShownNotification(
-          id: id,
-          channelId: effectiveChannelId,
-          title: title,
-          body: body,
-          data: decodePayload(payload),
-          hasImage: picture != null,
-          actions: actions,
-        ),
-      );
+    final notification = ShownNotification(
+      id: id,
+      channelId: effectiveChannelId,
+      title: title,
+      body: body,
+      data: decodePayload(payload),
+      hasImage: picture != null,
+      actions: actions,
+    );
+    final index = shown.indexWhere((n) => n.id == id);
+    if (index < 0) {
+      shown.add(notification);
+    } else {
+      shown[index] = notification;
+    }
   }
+
+  @override
+  Future<bool> isShowing(int id, {String? title, String? body}) async =>
+      shown.any((n) => n.id == id && n.title == title && n.body == body);
 
   @override
   Future<void> cancel(int id) async => shown.removeWhere((n) => n.id == id);

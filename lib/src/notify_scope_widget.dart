@@ -9,6 +9,7 @@ import 'background_config.dart';
 import 'channel_reconciler.dart';
 import 'local_notifications.dart';
 import 'message_content.dart';
+import 'notice.dart';
 import 'notify_action.dart';
 import 'notify_channel.dart';
 import 'notify_image.dart';
@@ -64,8 +65,8 @@ class NotifyScopeController {
   /// notification is shown on the default (first) channel.
   ///
   /// With an [image], the notification expands to show it; if it cannot be
-  /// loaded the error is reported and the notification appears without it. A
-  /// network image delays the notification while it downloads (10 s at most).
+  /// loaded the error is reported and the notification stays without it. A
+  /// network image is added, silently, when its download finishes.
   /// [actions] are buttons, see [NotifyAction].
   ///
   /// Returns the notification's id, for [cancel]. Passing the [id] of a visible
@@ -309,9 +310,9 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   final List<StreamSubscription<Object?>> _subscriptions =
       <StreamSubscription<Object?>>[];
 
-  /// Notifications waiting for their image, by id. Cancelling removes the entry
-  /// and a newer notification with the same id replaces it; either way the
-  /// waiting one is dropped.
+  /// Notifications still being shown or waiting for their image, by id.
+  /// Cancelling removes the entry and a newer notification with the same id
+  /// replaces it; either way the older work stops.
   final Map<int, Object> _pendingShows = <int, Object>{};
 
   /// Local taps that arrive before the launch tap was looked up are held in
@@ -602,34 +603,68 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     if (content == null) return;
 
     await _guard(() async {
-      final id = nextNotificationId();
-      final prepared = await _prepare(id, content.image);
-      if (prepared == null) return;
-      final target = _findChannel(content.channel) ?? _defaultChannel;
-      if (target == null) return;
-      await _local.show(
-        id: id,
-        effectiveChannelId: target.effectiveId,
-        channelName: target.name,
-        importance: target.importance,
-        title: content.title,
-        body: content.body,
-        payload: encodePayload(content.data),
-        picture: prepared.picture,
-        actions: content.actions,
-      );
+      final id = content.id ?? nextNotificationId();
+      await _post(id, content.image, () {
+        final target = _findChannel(content.channel) ?? _defaultChannel;
+        if (target == null) return null;
+        return Notice(
+          id: id,
+          target: target,
+          title: content.title,
+          body: content.body,
+          payload: encodePayload(content.data),
+          actions: content.actions,
+        );
+      });
     });
   }
 
-  /// Loads [image] for notification [id]. The result is null when the
-  /// notification was cancelled or replaced meanwhile and must not be shown.
-  Future<({Uint8List? picture})?> _prepare(int id, NotifyImage? image) async {
+  /// Shows the notification that [build] describes. A network image must not
+  /// hold it back: it is added when the download finishes.
+  Future<void> _post(
+    int id,
+    NotifyImage? image,
+    Notice? Function() build,
+  ) async {
     final ticket = _pendingShows[id] = Object();
+    final slow = image is NetworkNotifyImage;
+    var waitingForPicture = false;
+    try {
+      final picture = slow ? null : await _loadPicture(image);
+      await _queue; // pending channel changes apply to this notification
+      if (!identical(_pendingShows[id], ticket)) return;
+      final notice = build();
+      if (notice == null) return;
+      await notice.post(_local, picture: picture);
+      if (slow) {
+        waitingForPicture = true;
+        unawaited(_addPicture(notice, image, ticket));
+      }
+    } finally {
+      if (!waitingForPicture) _finish(id, ticket);
+    }
+  }
+
+  Future<void> _addPicture(
+    Notice notice,
+    NotifyImage image,
+    Object ticket,
+  ) async {
     final picture = await _loadPicture(image);
-    await _queue; // pending channel changes apply to this notification
-    if (!identical(_pendingShows[id], ticket)) return null;
-    _pendingShows.remove(id);
-    return (picture: picture);
+    if (picture != null) {
+      await _guard(
+        () => notice.addPicture(
+          _local,
+          picture,
+          isCurrent: () => identical(_pendingShows[notice.id], ticket),
+        ),
+      );
+    }
+    _finish(notice.id, ticket);
+  }
+
+  void _finish(int id, Object ticket) {
+    if (identical(_pendingShows[id], ticket)) _pendingShows.remove(id);
   }
 
   /// Null when there is no image or it cannot be loaded (reported): the
@@ -803,8 +838,24 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       debugPrint('[NotifyScope] show() ignored: Android only in this version.');
       return id;
     }
-    final prepared = await _prepare(id, image);
-    if (prepared == null) return id;
+    await _post(
+      id,
+      image,
+      () => Notice(
+        id: id,
+        target: _requireChannel(channel),
+        title: title,
+        body: body,
+        payload: encodePayload(data),
+        actions: actions,
+      ),
+    );
+    return id;
+  }
+
+  /// The channel for `show`: reports an undeclared [channel] and falls back to
+  /// the default one. Throws when there is none at all.
+  ChannelTarget _requireChannel(String channel) {
     final declared = _findChannel(channel);
     final target = declared ?? _defaultChannel;
     if (target == null) {
@@ -825,18 +876,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
         StackTrace.current,
       );
     }
-    await _local.show(
-      id: id,
-      effectiveChannelId: target.effectiveId,
-      channelName: target.name,
-      importance: target.importance,
-      title: title,
-      body: body,
-      payload: encodePayload(data),
-      picture: prepared.picture,
-      actions: actions,
-    );
-    return id;
+    return target;
   }
 
   @override

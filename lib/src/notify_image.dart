@@ -8,7 +8,8 @@ import 'package:http/http.dart' as http;
 sealed class NotifyImage {
   const NotifyImage();
 
-  /// Downloaded when the notification is shown (http or https, up to 5 MB).
+  /// Downloaded and added to the notification once it is visible (http or
+  /// https, up to 5 MB).
   const factory NotifyImage.network(String url) = NetworkNotifyImage;
 
   /// An asset declared in the app's `pubspec.yaml`.
@@ -36,9 +37,20 @@ class MemoryNotifyImage extends NotifyImage {
 typedef NotifyImageLoader = Future<Uint8List> Function(NotifyImage image);
 
 const int kMaxImageBytes = 5 * 1024 * 1024;
-const Duration kImageTimeout = Duration(seconds: 10);
 
-Future<Uint8List> loadNotifyImage(NotifyImage image) => switch (image) {
+/// The notification is already visible while its image downloads.
+const Duration kImageTimeout = Duration(seconds: 30);
+
+/// Shorter: Android limits background work, and the next message waits.
+const Duration kBackgroundImageTimeout = Duration(seconds: 15);
+
+Future<Uint8List> loadNotifyImageInBackground(NotifyImage image) =>
+    loadNotifyImage(image, timeout: kBackgroundImageTimeout);
+
+Future<Uint8List> loadNotifyImage(
+  NotifyImage image, {
+  Duration timeout = kImageTimeout,
+}) => switch (image) {
   MemoryNotifyImage(:final bytes) => Future<Uint8List>.value(bytes),
   AssetNotifyImage(:final name) =>
     rootBundle
@@ -47,14 +59,22 @@ Future<Uint8List> loadNotifyImage(NotifyImage image) => switch (image) {
           (data) =>
               data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         ),
-  NetworkNotifyImage(:final url) => downloadImage(url, http.Client()),
+  NetworkNotifyImage(:final url) => downloadImage(
+    url,
+    http.Client(),
+    timeout: timeout,
+  ),
 };
 
 /// Downloads [url] with [client] and closes it. The time limit covers the whole
-/// download: a notification must not wait long for its picture.
-Future<Uint8List> downloadImage(String url, http.Client client) async {
+/// download.
+Future<Uint8List> downloadImage(
+  String url,
+  http.Client client, {
+  Duration timeout = kImageTimeout,
+}) async {
   try {
-    return await _download(url, client).timeout(kImageTimeout);
+    return await _download(url, client).timeout(timeout);
   } finally {
     client.close(); // also aborts a download that timed out
   }

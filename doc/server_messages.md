@@ -16,7 +16,8 @@ Optional keys (FCM only carries strings, so the buttons are JSON text):
 
 | Key | Value |
 |---|---|
-| `image` | Address of a picture (http or https, up to 5 MB) |
+| `image` | Address of a picture (http or https, up to 5 MB). Added once it is downloaded |
+| `notification_id` | A number you choose, such as `"42"`. The app can remove the notification with `cancel(42)`, and a later message with the same number replaces it |
 | `actions` | `"[{\"id\":\"track\",\"label\":\"Track\"}]"`; add `\"dismiss\":false` to keep the notification after the press |
 
 `data.channel` may be the logical id (`orders`) or the effective id.

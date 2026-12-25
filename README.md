@@ -156,7 +156,7 @@ Firebase: run `flutterfire configure` (it needs the Firebase CLI) or add
 The default small icon is your launcher icon, which most devices draw as a plain square.
 Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_notify'`.
 
-## Limitations (0.3.0)
+## Limitations (0.3.1)
 
 - Android + FCM only. On other platforms the widget just builds its child.
 - Switching a behaviour setting back and forth creates a new channel each time
@@ -168,8 +168,8 @@ Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_no
   only part of the time, set `deleteRemovedChannels: false`.
 - Local notifications only; no remote sending. No scheduling or Live Updates.
 - Pressing a button always opens the app; there is no background action or text reply.
-- `cancel(id)` needs the id returned by `show()`. Notifications from pushes can only be
-  removed together, with `cancelAll()`.
+- `cancel(id)` works for notifications from `show()` and for data-only pushes that carry a
+  `notification_id`. Other pushes can only be removed together, with `cancelAll()`.
 - Uses the classic FCM token (`getToken` / `onTokenRefresh`), which `firebase_messaging`
   17 marks deprecated in favour of `register()` / `onRegistered`; it still works with the
   HTTP v1 API.
