@@ -6,6 +6,15 @@ One widget that manages **Android** notifications: channels, push topics, images
 buttons and taps. You declare what you want; it re-applies it when the language or the
 user's preferences change.
 
+| Food delivery | Medicine reminders |
+|---|---|
+| ![Order updates with a picture and buttons](doc/screenshots/food.png) | ![A reminder that arrives while the app is closed](doc/screenshots/pills.png) |
+| **Shop** | **Wallet** |
+| ![A price alert and the notification settings page](doc/screenshots/shop.png) | ![A security alert with a long text](doc/screenshots/wallet.png) |
+
+Taken on a real phone. The apps are in
+[showcase/](https://github.com/Yeheafandi/notify_scope/tree/main/showcase).
+
 ## Quick start
 
 1. Add the package: `flutter pub add notify_scope`
@@ -215,7 +224,8 @@ Firebase: run `flutterfire configure` (it needs the Firebase CLI) or add
 
 The default small icon is your launcher icon, which most devices draw as a plain square.
 Add a white-on-transparent drawable, pass `androidSmallIcon: '@drawable/ic_notify'`, and
-name it in `AndroidManifest.xml`, inside `<application>`:
+name it in `AndroidManifest.xml`, inside `<application>`, so that messages which Firebase
+shows itself use it too:
 
 ```xml
 <meta-data
@@ -223,10 +233,11 @@ name it in `AndroidManifest.xml`, inside `<application>`:
     android:resource="@drawable/ic_notify" />
 ```
 
-Do not skip the manifest part: without it, release builds remove the icon as unused and
-**no notification is shown**. It also sets the icon of messages that Firebase shows itself.
+Release builds remove icons that only Dart code names. The manifest entry prevents that, and
+so does a name that starts with `ic_notif` or `ic_stat`. If the icon is missing anyway, your
+app's icon is used and `onError` and `debugCheck()` say so.
 
-## Limitations (0.5.0)
+## Limitations (0.5.1)
 
 - Android + FCM only. On other platforms the widget just builds its child.
 - Switching a behaviour setting back and forth creates a new channel each time

@@ -1,3 +1,11 @@
+## 0.5.1
+
+- **Fixed: no notifications in release builds with an own `androidSmallIcon`.** Android's
+  build removes icons that only Dart code names, and every notification then failed. Icons
+  named `ic_notif...` or `ic_stat...` are now kept, and if an icon is missing anyway, the
+  app's icon is used and `onError` and `debugCheck()` report it.
+- Pictures of four example apps; their code is on GitHub in `showcase/`.
+
 ## 0.5.0
 
 - **`schedule()`** shows a notification later: once (`NotifyTime.at`), every day

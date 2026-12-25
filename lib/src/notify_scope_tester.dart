@@ -138,10 +138,13 @@ class _TesterLocal implements LocalNotifications {
   bool enabled = true;
 
   @override
-  Future<void> initialize({
+  Future<bool> initialize({
     required String smallIcon,
     void Function(LocalTap tap)? onTap,
-  }) async => this.onTap = onTap;
+  }) async {
+    this.onTap = onTap;
+    return true;
+  }
 
   @override
   Future<void> createChannel(NotifyChannel channel, String effectiveId) async {}

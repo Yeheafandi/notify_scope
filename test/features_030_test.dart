@@ -469,6 +469,32 @@ void main() {
     });
     tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+    test('a missing small icon is replaced by the app icon', () async {
+      const own = MethodChannel('notify_scope');
+      String? appIcon = 'com.example:mipmap/ic_launcher';
+      messenger.setMockMethodCallHandler(own, (_) async => appIcon);
+      addTearDown(() => messenger.setMockMethodCallHandler(own, null));
+      final tried = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final icon = (call.arguments as Map)['defaultIcon'];
+        tried.add(icon);
+        if (icon == '@drawable/gone') {
+          throw PlatformException(code: 'invalid_icon');
+        }
+        return true;
+      });
+      final local = FlnLocalNotifications();
+      expect(await local.initialize(smallIcon: '@drawable/there'), isTrue);
+      expect(await local.initialize(smallIcon: '@drawable/gone'), isFalse);
+      expect(tried, ['@drawable/there', '@drawable/gone', appIcon]);
+
+      appIcon = null;
+      await expectLater(
+        local.initialize(smallIcon: '@drawable/gone'),
+        throwsA(isA<PlatformException>()),
+      );
+    });
+
     test('sends picture and buttons that open the app', () async {
       await FlnLocalNotifications().show(
         id: 1,

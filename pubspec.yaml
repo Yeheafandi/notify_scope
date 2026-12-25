@@ -2,7 +2,7 @@ name: notify_scope
 description: >-
   One widget that manages Android notifications: channels, FCM topics and tap
   routing, and re-applies runtime values such as the user's language or preferences.
-version: 0.5.0
+version: 0.5.1
 repository: https://github.com/Yeheafandi/notify_scope
 issue_tracker: https://github.com/Yeheafandi/notify_scope/issues
 topics:
@@ -11,6 +11,17 @@ topics:
   - firebase
   - fcm
   - android
+screenshots:
+  - description: Food delivery - one notification with a picture and buttons follows the order.
+    path: doc/screenshots/food.png
+  - description: Medicine reminders - scheduled notifications that arrive while the app is closed.
+    path: doc/screenshots/pills.png
+  - description: Shop - a price alert with a big picture, and the user's own choices.
+    path: doc/screenshots/shop.png
+  - description: Shop - buying from a notification, and the page shown when notifications are off.
+    path: doc/screenshots/shop2.png
+  - description: Wallet - a security alert with a long text, and a quieter channel for transfers.
+    path: doc/screenshots/wallet.png
 
 environment:
   sdk: ">=3.12.0 <4.0.0"

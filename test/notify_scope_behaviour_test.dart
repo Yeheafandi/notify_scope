@@ -18,11 +18,12 @@ class _FakeLocal implements LocalNotifications {
   void Function(LocalTap tap)? onTap;
   String? launch;
   int initFailures = 0;
+  bool iconFound = true;
   LocalTap? tapDuringInit;
   Future<bool> Function() permission = () async => true;
 
   @override
-  Future<void> initialize({
+  Future<bool> initialize({
     required String smallIcon,
     void Function(LocalTap tap)? onTap,
   }) async {
@@ -33,6 +34,7 @@ class _FakeLocal implements LocalNotifications {
     this.onTap = onTap;
     final early = tapDuringInit;
     if (early != null) onTap?.call(early);
+    return iconFound;
   }
 
   @override
@@ -395,6 +397,19 @@ void main() {
       await controller(tester).show('orders', title: 'a');
       expect(local.shown, hasLength(1));
       expect(local.onTap, isNotNull);
+    });
+
+    testWidgets('a missing icon is reported once; notifications still work', (
+      tester,
+    ) async {
+      local.iconFound = false;
+      await pumpScope(tester);
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      await controller(tester).show('orders', title: 'a');
+      expect(local.shown, hasLength(1));
+      expect(errors.single, contains('@mipmap/ic_launcher'));
+      final report = await controller(tester).debugCheck();
+      expect('$report', contains('There is no icon'));
     });
 
     testWidgets('reports an undeclared channel and uses the default', (

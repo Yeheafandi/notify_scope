@@ -17,7 +17,9 @@ typedef LocalTap = ({String? payload, String? actionId});
 
 /// What `NotifyScope` needs from the local-notification layer.
 abstract class LocalNotifications {
-  Future<void> initialize({
+  /// Returns false when the app has no resource named [smallIcon]; the app's
+  /// own icon is used instead.
+  Future<bool> initialize({
     required String smallIcon,
     void Function(LocalTap tap)? onTap,
   });
@@ -119,18 +121,29 @@ class FlnLocalNotifications implements LocalNotifications {
       >();
 
   @override
-  Future<void> initialize({
+  Future<bool> initialize({
     required String smallIcon,
     void Function(LocalTap tap)? onTap,
   }) async {
-    await _plugin.initialize(
+    Future<void> start(String icon) => _plugin.initialize(
       settings: InitializationSettings(
-        android: AndroidInitializationSettings(smallIcon),
+        android: AndroidInitializationSettings(icon),
       ),
       onDidReceiveNotificationResponse: onTap == null
           ? null
           : (NotificationResponse response) => onTap(_toTap(response)),
     );
+    try {
+      await start(smallIcon);
+      return true;
+    } on PlatformException catch (error) {
+      if (error.code != 'invalid_icon') rethrow;
+      // Without this, one missing icon would stop every notification.
+      final appIcon = await _channel.invokeMethod<String>('appIcon');
+      if (appIcon == null) rethrow;
+      await start(appIcon);
+      return false;
+    }
   }
 
   static LocalTap _toTap(NotificationResponse response) =>

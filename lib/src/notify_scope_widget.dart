@@ -401,6 +401,9 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   bool _localInitialized = false;
 
+  /// Set when the small icon is missing, for `debugCheck`.
+  String? _iconProblem;
+
   /// Schedules were handed to Android again since the app started.
   bool _schedulesRestored = false;
 
@@ -596,11 +599,18 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   Future<void> _ensureLocalInitialized() async {
     if (_localInitialized) return;
-    await _local.initialize(
+    final iconFound = await _local.initialize(
       smallIcon: widget.androidSmallIcon,
       onTap: _onLocalTap,
     );
     _localInitialized = true;
+    if (!iconFound) {
+      final problem = _iconProblem =
+          'There is no icon "${widget.androidSmallIcon}" in this build, so '
+          "notifications use the app's icon. Release builds remove icons that "
+          'only Dart code names: see "Android setup" in the README.';
+      _reportError(StateError(problem), StackTrace.current);
+    }
   }
 
   Future<void> _applyChannels() async {
@@ -1209,6 +1219,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
         else ...<String>[
           if (_setupError case (final error, _)?)
             'Channels could not be set up: $error',
+          ?_iconProblem,
           if (!enabled)
             'Notifications are blocked. Call requestPermission(); if the user '
                 'already refused, openSettings().',
