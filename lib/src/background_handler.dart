@@ -5,6 +5,7 @@ import 'background_config.dart';
 import 'local_notifications.dart';
 import 'message_content.dart';
 import 'notice.dart';
+import 'notify_action.dart';
 import 'notify_image.dart';
 import 'payload.dart';
 import 'plugin_registrant.dart';
@@ -41,6 +42,34 @@ Future<void> notifyScopeBackgroundHandler(RemoteMessage message) async {
 /// arrived while the app was starting all at once, so they run side by side.
 final Map<int, Object> _latest = <int, Object>{};
 
+/// Shows [notice], then adds [image] when it is loaded.
+Future<void> postInBackground(
+  Notice notice,
+  NotifyImage? image, {
+  required String smallIcon,
+  required LocalNotifications local,
+  required NotifyImageLoader loadImage,
+}) async {
+  final id = notice.id;
+  final ticket = _latest[id] = Object();
+  bool isCurrent() => identical(_latest[id], ticket);
+  try {
+    await local.initialize(smallIcon: smallIcon);
+    if (!isCurrent()) return;
+    await notice.post(local);
+
+    if (image == null) return;
+    try {
+      final picture = await loadImage(image);
+      await notice.addPicture(local, picture, isCurrent: isCurrent);
+    } catch (error) {
+      debugPrint('[NotifyScope] Notification left without its image: $error');
+    }
+  } finally {
+    if (isCurrent()) _latest.remove(id);
+  }
+}
+
 /// The part of [notifyScopeBackgroundHandler] that can run in tests.
 Future<void> showBackgroundMessage(
   RemoteMessage message, {
@@ -57,32 +86,20 @@ Future<void> showBackgroundMessage(
   if (target == null) return;
   if (await isSignOutPending(store)) return;
 
-  final id = content.id ?? nextNotificationId();
-  final ticket = _latest[id] = Object();
-  bool isCurrent() => identical(_latest[id], ticket);
-
-  final notice = Notice(
-    id: id,
-    target: target,
-    title: content.title,
-    body: content.body,
-    payload: encodePayload(content.data),
-    actions: content.actions,
+  final hasHandler =
+      (await store.read(NotifyKeys.actionHandler) ?? '').isNotEmpty;
+  await postInBackground(
+    Notice(
+      id: content.id ?? nextNotificationId(),
+      target: target,
+      title: content.title,
+      body: content.body,
+      payload: encodePayload(content.data),
+      actions: usableActions(content.actions, hasHandler: hasHandler),
+    ),
+    content.image,
+    smallIcon: config.smallIcon,
+    local: local,
+    loadImage: loadImage,
   );
-  try {
-    await local.initialize(smallIcon: config.smallIcon);
-    if (!isCurrent()) return;
-    await notice.post(local);
-
-    final image = content.image;
-    if (image == null) return;
-    try {
-      final picture = await loadImage(image);
-      await notice.addPicture(local, picture, isCurrent: isCurrent);
-    } catch (error) {
-      debugPrint('[NotifyScope] Notification left without its image: $error');
-    }
-  } finally {
-    if (isCurrent()) _latest.remove(id);
-  }
 }

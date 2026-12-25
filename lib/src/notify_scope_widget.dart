@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'background_action.dart';
 import 'background_config.dart';
 import 'channel_reconciler.dart';
 import 'local_notifications.dart';
@@ -14,6 +15,7 @@ import 'notify_action.dart';
 import 'notify_channel.dart';
 import 'notify_image.dart';
 import 'notify_report.dart';
+import 'notify_sender.dart';
 import 'notify_settings.dart';
 import 'notify_tap.dart';
 import 'payload.dart';
@@ -26,7 +28,7 @@ import 'topic_sync.dart';
 typedef NotifyRouteHandler = void Function(NotifyTap tap);
 
 /// Imperative access to the nearest [NotifyScope]: `NotifyScope.of(context)`.
-class NotifyScopeController {
+class NotifyScopeController implements NotifySender {
   NotifyScopeController._(this._state);
 
   final _NotifyScopeState _state;
@@ -75,6 +77,7 @@ class NotifyScopeController {
   /// notification replaces it.
   ///
   /// Remote delivery to other users needs a server; this method is local only.
+  @override
   Future<int> show(
     String channel, {
     required String title,
@@ -108,6 +111,7 @@ class NotifyScopeController {
   ///
   /// Returns the id, for [cancel]. Give a fixed [id] to anything you schedule
   /// on every start, or each start adds another one.
+  @override
   Future<int> schedule(
     String channel, {
     required NotifyTime when,
@@ -141,6 +145,7 @@ class NotifyScopeController {
 
   /// Removes the notification with this [id], and its schedule if it was made
   /// with [schedule].
+  @override
   Future<void> cancel(int id) => _state._cancel(id);
 
   /// Removes all of this app's notifications, pushes and scheduled ones
@@ -209,6 +214,7 @@ class NotifyScope extends StatefulWidget {
     this.routes = const <String, NotifyRouteHandler>{},
     this.routeKey = 'route',
     this.onUnhandledTap,
+    this.onAction,
     this.onToken,
     this.onChannelsReady,
     this.onError,
@@ -247,6 +253,23 @@ class NotifyScope extends StatefulWidget {
 
   /// Called for taps whose data names no known route.
   final void Function(NotifyTap tap)? onUnhandledTap;
+
+  /// Handles the buttons that do not open the app: `NotifyAction(...,
+  /// opensApp: false)` and `NotifyAction.reply`.
+  ///
+  /// ```dart
+  /// @pragma('vm:entry-point')
+  /// Future<void> onAction(NotifyTap tap, NotifySender notify) async {
+  ///   if (tap.actionId == 'reply') await api.send(tap.data['chat'], tap.reply!);
+  /// }
+  /// ```
+  ///
+  /// It must be a top-level or static function with that annotation. While the
+  /// app runs, also in the background, it is called inside the app. When the app
+  /// is closed it runs on its own: there is no widget, and nothing that `main()`
+  /// prepares, so read what you need from storage. Android may stop it after
+  /// some seconds.
+  final NotifyActionHandler? onAction;
 
   /// Called with the FCM token on start and on every refresh. Store it on your
   /// server to target this device.
@@ -399,10 +422,13 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   /// slow connection never delays channels or notifications.
   Future<void> _networkQueue = Future<void>.value();
 
+  ActionPort? _actionPort;
+
   bool _localInitialized = false;
 
-  /// Set when the small icon is missing, for `debugCheck`.
+  /// For `debugCheck`.
   String? _iconProblem;
+  String? _actionProblem;
 
   /// Schedules were handed to Android again since the app started.
   bool _schedulesRestored = false;
@@ -450,6 +476,8 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       _firstFrameDone = true;
       _flushPendingTap();
     });
+    _services.onAction = _onAction;
+    _actionPort = ActionPort(_onAction);
     _boot();
   }
 
@@ -457,6 +485,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   void didUpdateWidget(NotifyScope oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_supported) return;
+    if (oldWidget.onAction != widget.onAction) _enqueue(_saveActionHandler);
     if (!listEquals(oldWidget.channels, widget.channels)) {
       _enqueue(_reconcileChannels);
       _enqueue(_refreshSettings);
@@ -474,7 +503,13 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      // Android may keep the process without the app: do not take presses then.
+      _actionPort?.close();
+      _actionPort = null;
+    }
     if (state != AppLifecycleState.resumed) return;
+    _actionPort ??= ActionPort(_onAction);
     // The user may be coming back from the notification settings.
     unawaited(_guard(_refreshEnabled));
     _enqueue(_refreshSettings);
@@ -488,6 +523,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
+    _actionPort?.close();
     _retryTokenNow();
     _token.dispose();
     _enabled.dispose();
@@ -545,6 +581,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   /// Order matters: whatever the user is waiting for comes first. The tap that
   /// opened the app must not wait for the permission dialog or the network.
   void _boot() {
+    _enqueue(_saveActionHandler);
     _enqueue(_reconcileChannels);
     _enqueue(_collectColdStartTap);
     _enqueue(_refreshSettings);
@@ -687,11 +724,17 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       );
       return notification.id;
     }
-    notification.when.validate(DateTime.now());
+    notification.when.validate(DateTime.now()); // before waiting
+    _checkActions(notification.actions);
     await _inQueue(() async {
-      final target = _requireChannel(notification.channel);
-      final setup = await _scheduleSetup(target);
-      if (notification.exact && !setup.exact) {
+      final exact = await addSchedule(
+        notification,
+        _requireChannel(notification.channel),
+        local: _local,
+        store: _store,
+        hasHandler: _hasHandler,
+      );
+      if (notification.exact && !exact) {
         _reportError(
           StateError(
             'Exact times are not allowed: notification ${notification.id} is '
@@ -700,45 +743,8 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
           StackTrace.current,
         );
       }
-      final records = await loadSchedules(_store);
-      await _handOver(notification, target, setup);
-      records[notification.id] = (notification: notification, setup: '$setup');
-      await saveSchedules(_store, records);
     });
     return notification.id;
-  }
-
-  Future<({String channel, String zone, bool exact})> _scheduleSetup(
-    ChannelTarget target,
-  ) async => (
-    channel: target.effectiveId,
-    zone: await _local.timeZone(),
-    // Whenever allowed, even if not asked for: up to Android 11 no permission
-    // is needed, and an approximate daily alarm may be many hours late there.
-    exact: await _local.canScheduleExact(),
-  );
-
-  Future<void> _handOver(
-    ScheduledNotification notification,
-    ChannelTarget target,
-    ({String channel, String zone, bool exact}) setup,
-  ) {
-    var when = notification.when;
-    final soon = DateTime.now().add(const Duration(seconds: 1));
-    if (when.date?.isBefore(soon) ?? false) when = NotifyTime.at(soon);
-    return _local.schedule(
-      id: notification.id,
-      effectiveChannelId: setup.channel,
-      channelName: target.name,
-      importance: target.importance,
-      when: when,
-      timeZone: setup.zone,
-      exact: setup.exact,
-      title: notification.title,
-      body: notification.body,
-      payload: encodePayload(notification.data),
-      actions: notification.actions,
-    );
   }
 
   static bool _isOver(ScheduledNotification notification, Set<int> pending) {
@@ -767,7 +773,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       }
       final target = _findChannel(notification.channel) ?? _defaultChannel;
       if (target == null) return;
-      final setup = await _scheduleSetup(target);
+      final setup = await scheduleSetup(_local, target);
       if ('$setup' == oldSetup) {
         // Android may still be about to show the last one, a little late.
         // Scheduling again now would skip it.
@@ -780,7 +786,13 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
         if (maybeLate) _schedulesRestored = false; // at the next occasion
         if (!first || maybeLate) continue;
       }
-      await _handOver(notification, target, setup);
+      await handOver(
+        _local,
+        notification,
+        target,
+        setup,
+        hasHandler: _hasHandler,
+      );
       records[id] = (notification: notification, setup: '$setup');
       changed = true;
     }
@@ -1030,7 +1042,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
           title: content.title,
           body: content.body,
           payload: encodePayload(content.data),
-          actions: content.actions,
+          actions: usableActions(content.actions, hasHandler: _hasHandler),
         );
       });
     });
@@ -1096,23 +1108,53 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     }
   }
 
+  // ---------------------------------------- buttons that do not open the app --
+
+  bool get _hasHandler => widget.onAction != null;
+
+  Future<void> _saveActionHandler() async {
+    final handler = widget.onAction;
+    await saveActionHandler(_store, handler);
+    final problem = _actionProblem = handler == null
+        ? null
+        : actionHandlerProblem(handler);
+    if (problem != null) _reportError(StateError(problem), StackTrace.current);
+  }
+
+  void _checkActions(List<NotifyAction> actions) {
+    if (_hasHandler || actions.every((action) => action.opensApp)) return;
+    _reportError(
+      StateError(
+        'A button that does not open the app needs NotifyScope.onAction. '
+        'Until then it opens the app.',
+      ),
+      StackTrace.current,
+    );
+  }
+
+  void _onAction(LocalTap tap) {
+    if (!mounted) return;
+    final handler = widget.onAction;
+    if (handler == null) return _onLocalTap(tap);
+    unawaited(
+      _guard(
+        () => _ScopeSender(
+          tapFromLocal(tap, coldStart: false),
+          this,
+        ).run(handler),
+      ),
+    );
+  }
+
   // ------------------------------------------------------------- tap routing --
 
   void _onLocalTap(LocalTap tap) {
     if (_launchTapChecked) {
-      _dispatchTap(_fromLocal(tap, coldStart: false));
+      _dispatchTap(tapFromLocal(tap, coldStart: false));
     } else {
       _earlyTap = tap;
     }
   }
-
-  static NotifyTap _fromLocal(LocalTap tap, {required bool coldStart}) =>
-      NotifyTap(
-        data: decodePayload(tap.payload),
-        source: NotifyTapSource.localNotification,
-        fromColdStart: coldStart,
-        actionId: tap.actionId,
-      );
 
   Future<void> _collectColdStartTap() async {
     final firstInProcess = !_services.coldStartConsumed;
@@ -1125,7 +1167,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       _earlyTap = null;
       if (early != null) {
         // The most recent tap, and the same one as the launch tap if any.
-        _pendingColdStartTap = _fromLocal(early, coldStart: firstInProcess);
+        _pendingColdStartTap = tapFromLocal(early, coldStart: firstInProcess);
       }
       _flushPendingTap();
     }
@@ -1147,7 +1189,9 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       );
     } else {
       final tap = await _local.launchTap();
-      if (tap != null) _pendingColdStartTap = _fromLocal(tap, coldStart: true);
+      if (tap != null) {
+        _pendingColdStartTap = tapFromLocal(tap, coldStart: true);
+      }
     }
   }
 
@@ -1220,6 +1264,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
           if (_setupError case (final error, _)?)
             'Channels could not be set up: $error',
           ?_iconProblem,
+          ?_actionProblem,
           if (!enabled)
             'Notifications are blocked. Call requestPermission(); if the user '
                 'already refused, openSettings().',
@@ -1253,11 +1298,13 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     required int id,
     String? body,
     NotifyImage? image,
+    bool quiet = false,
   }) async {
     if (!_supported) {
       debugPrint('[NotifyScope] show() ignored: Android only in this version.');
       return id;
     }
+    _checkActions(actions);
     await _post(
       id,
       image,
@@ -1267,7 +1314,8 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
         title: title,
         body: body,
         payload: encodePayload(data),
-        actions: actions,
+        actions: usableActions(actions, hasHandler: _hasHandler),
+        quiet: quiet,
       ),
     );
     return id;
@@ -1302,4 +1350,45 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) =>
       _NotifyScopeInherited(controller: _controller, child: widget.child);
+}
+
+/// For handlers called inside the app.
+class _ScopeSender extends ActionSender {
+  _ScopeSender(super.tap, this._state);
+
+  final _NotifyScopeState _state;
+
+  @override
+  Future<void> post(
+    int id,
+    String channel, {
+    required String title,
+    required String? body,
+    required Map<String, dynamic> data,
+    required NotifyImage? image,
+    required List<NotifyAction> actions,
+    required bool quiet,
+  }) => _state._show(
+    channel,
+    title: title,
+    body: body,
+    data: data,
+    image: image,
+    actions: actions,
+    id: id,
+    quiet: quiet,
+  );
+
+  @override
+  Future<void> plan(ScheduledNotification notification) =>
+      _state._schedule(notification);
+
+  @override
+  Future<void> dismiss(int id) => _state._local.dismiss(id);
+
+  @override
+  Future<void> renew(int id) => _state._local.renew(id);
+
+  @override
+  Future<void> cancel(int id) => _state._cancel(id);
 }

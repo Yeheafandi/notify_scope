@@ -108,4 +108,7 @@ class NotifyScopeServices {
   /// A cold-start tap must be delivered once per process, even if the scope is
   /// rebuilt from scratch.
   bool coldStartConsumed = false;
+
+  /// Set by `NotifyScope`, for the tester: a press that does not open the app.
+  void Function(LocalTap tap)? onAction;
 }

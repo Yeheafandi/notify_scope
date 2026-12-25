@@ -4,8 +4,8 @@ Four demo apps that use `notify_scope` the way real apps do. The names are ficti
 
 | App | Run | Shows |
 |---|---|---|
-| Lamma, food delivery | `flutter run --flavor food` | picture and buttons, one notification that follows the order, cancelling |
-| Dawaa, medicine | `flutter run --flavor pills` | daily and weekly schedules, snooze, the list of what is waiting |
+| Lamma, food delivery | `flutter run --flavor food` | picture and buttons, one notification that follows the order, cancelling, a reply typed in the notification |
+| Dawaa, medicine | `flutter run --flavor pills` | daily and weekly schedules, buttons that work with the app closed, the list of what is waiting |
 | Rukn, shop | `flutter run --flavor shop` | big picture, optional topics, the page for blocked notifications |
 | Masar, wallet | `flutter run --flavor wallet` | two channels, long text, signing out |
 

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:notify_scope/notify_scope.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'common.dart';
 
 /// Medicine reminders. Shows: daily and weekly schedules that survive closing
-/// the app, the list of what is waiting, cancelling, a snooze button.
+/// the app, the list of what is waiting, cancelling, and buttons that work
+/// without opening the app.
 class PillsApp extends StatelessWidget {
   const PillsApp({super.key});
 
@@ -24,16 +26,10 @@ class PillsApp extends StatelessWidget {
       'dose': (tap) {
         final context = navigator.currentContext;
         if (context == null) return;
-        final dose = Dose.fromData(tap.data);
-        if (tap.actionId == 'snooze') {
-          _snooze(context, dose);
-        } else if (tap.actionId == 'taken') {
-          taken.value = {...taken.value, dose.key};
-        } else {
-          _showDose(context, dose);
-        }
+        _showDose(context, Dose.fromData(tap.data));
       },
     },
+    onAction: onDoseAction,
     home: const _Home(),
   );
 }
@@ -68,30 +64,73 @@ class Dose {
   };
 }
 
+/// The two buttons of a reminder. Runs without the app when it is closed.
+@pragma('vm:entry-point')
+Future<void> onDoseAction(NotifyTap tap, NotifySender notify) async {
+  final dose = Dose.fromData(tap.data);
+  if (tap.actionId == 'taken') await markTaken(dose);
+  if (tap.actionId == 'snooze') {
+    await _scheduleSnooze(notify, dose, ar: tap.data['ar'] == 'true');
+  }
+}
+
 final ValueNotifier<Set<String>> taken = ValueNotifier(<String>{});
 
+String _takenKey() {
+  final now = DateTime.now();
+  return 'taken ${now.year}-${now.month}-${now.day}';
+}
+
+/// Saved, because the button may be pressed while the app is closed.
+Future<void> loadTaken() async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  taken.value = {...?prefs.getStringList(_takenKey())};
+}
+
+Future<void> markTaken(Dose dose) async {
+  await loadTaken();
+  taken.value = {...taken.value, dose.key};
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setStringList(_takenKey(), taken.value.toList());
+}
+
+/// The language travels in the data: a button pressed while the app is closed
+/// cannot know what the user chose in the app.
 Future<void> _schedule(
-  NotifyScopeController notify,
+  NotifySender notify,
   Dose dose, {
   NotifyTime? once,
-}) => notify.schedule(
-  'doses',
-  when: once ?? dose.when,
-  title: tr('Time for ${dose.name}', 'موعد ${dose.name}'),
-  body: dose.amount,
-  data: dose.toData(),
-  actions: [
-    NotifyAction('taken', tr('Taken', 'تناولته')),
-    NotifyAction('snooze', tr('In 10 minutes', 'بعد 10 دقائق')),
-  ],
-);
+  bool? ar,
+}) {
+  final isArabic = ar ?? arabic.value;
+  return notify.schedule(
+    'doses',
+    when: once ?? dose.when,
+    title: isArabic ? 'موعد ${dose.name}' : 'Time for ${dose.name}',
+    body: dose.amount,
+    data: {...dose.toData(), 'ar': '$isArabic'},
+    actions: [
+      NotifyAction('taken', isArabic ? 'تناولته' : 'Taken', opensApp: false),
+      NotifyAction(
+        'snooze',
+        isArabic ? 'بعد 10 دقائق' : 'In 10 minutes',
+        opensApp: false,
+      ),
+    ],
+  );
+}
+
+Future<void> _scheduleSnooze(NotifySender notify, Dose dose, {bool? ar}) =>
+    _schedule(
+      notify,
+      dose,
+      once: NotifyTime.at(DateTime.now().add(const Duration(minutes: 10))),
+      ar: ar,
+    );
 
 void _snooze(BuildContext context, Dose dose) {
-  _schedule(
-    context.notify,
-    dose,
-    once: NotifyTime.at(DateTime.now().add(const Duration(minutes: 10))),
-  );
+  _scheduleSnooze(context.notify, dose);
   openPage(_Snoozed(dose));
 }
 
@@ -130,6 +169,8 @@ class _HomeState extends State<_Home> {
   }
 
   Future<void> _start() async {
+    await loadTaken();
+    if (!mounted) return;
     if ((await context.notify.scheduled()).isEmpty) {
       for (final dose in [
         Dose(
@@ -492,7 +533,7 @@ void _showDose(BuildContext context, Dose dose) => showModalBottomSheet<void>(
           width: double.infinity,
           child: FilledButton(
             onPressed: () {
-              taken.value = {...taken.value, dose.key};
+              markTaken(dose);
               Navigator.pop(context);
             },
             child: Text(tr('I took it', 'تناولته')),

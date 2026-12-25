@@ -37,6 +37,7 @@ class FoodApp extends StatelessWidget {
         openPage(TrackingPage(showHelp: tap.actionId == 'help'));
       },
     },
+    onAction: onFoodAction,
     home: const _Home(),
   );
 }
@@ -125,6 +126,7 @@ class Order {
 final ValueNotifier<Order?> order = ValueNotifier<Order?>(null);
 Timer? _progress;
 const int _orderNotice = 100;
+const int _courierNotice = 101;
 
 List<String> get _steps => [
   tr('Order accepted', 'تم قبول الطلب'),
@@ -149,7 +151,38 @@ void _placeOrder(NotifyScopeController notify, Restaurant from, num total) {
     if (now == null || now.step == 3) return timer.cancel();
     order.value = Order(now.restaurant, total: now.total, step: now.step + 1);
     _announce(notify);
+    if (order.value!.step == 2) _courierAsks(notify);
   });
+}
+
+/// The courier asks something; the answer is typed in the notification.
+void _courierAsks(NotifyScopeController notify) => notify.show(
+  'orders',
+  id: _courierNotice,
+  title: tr('Khaled, your courier', 'خالد، مندوب التوصيل'),
+  body: tr('I am at the building. Which floor?', 'وصلت إلى المبنى. أي طابق؟'),
+  data: {'ar': '${arabic.value}'},
+  actions: [
+    NotifyAction.reply(
+      'reply',
+      tr('Reply', 'رد'),
+      hint: tr('Message', 'رسالة'),
+    ),
+  ],
+);
+
+/// Runs without the app when it is closed.
+@pragma('vm:entry-point')
+Future<void> onFoodAction(NotifyTap tap, NotifySender notify) async {
+  final text = tap.reply;
+  if (text == null) return;
+  final ar = tap.data['ar'] == 'true';
+  await notify.show(
+    'orders',
+    id: tap.notificationId,
+    title: ar ? 'أُرسلت إلى خالد' : 'Sent to Khaled',
+    body: text,
+  );
 }
 
 /// The same id every time: the notification is updated, not repeated.

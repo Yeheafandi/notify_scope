@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'channel_reconciler.dart';
+import 'local_notifications.dart';
 import 'notify_action.dart';
+import 'payload.dart';
 import 'store.dart';
 
 /// When a scheduled notification appears, see `NotifyScopeController.schedule`.
@@ -177,3 +180,59 @@ Future<void> saveSchedules(
       <String, Object?>{...record.notification.toJson(), 'setup': record.setup},
   ]),
 );
+
+typedef ScheduleSetup = ({String channel, String zone, bool exact});
+
+Future<ScheduleSetup> scheduleSetup(
+  LocalNotifications local,
+  ChannelTarget target,
+) async => (
+  channel: target.effectiveId,
+  zone: await local.timeZone(),
+  // Whenever allowed, even if not asked for: up to Android 11 no permission
+  // is needed, and an approximate daily alarm may be many hours late there.
+  exact: await local.canScheduleExact(),
+);
+
+/// Gives [notification] to Android.
+Future<void> handOver(
+  LocalNotifications local,
+  ScheduledNotification notification,
+  ChannelTarget target,
+  ScheduleSetup setup, {
+  bool hasHandler = true,
+}) {
+  var when = notification.when;
+  final soon = DateTime.now().add(const Duration(seconds: 1));
+  if (when.date?.isBefore(soon) ?? false) when = NotifyTime.at(soon);
+  return local.schedule(
+    id: notification.id,
+    effectiveChannelId: setup.channel,
+    channelName: target.name,
+    importance: target.importance,
+    when: when,
+    timeZone: setup.zone,
+    exact: setup.exact,
+    title: notification.title,
+    body: notification.body,
+    payload: encodePayload(notification.data),
+    actions: usableActions(notification.actions, hasHandler: hasHandler),
+  );
+}
+
+/// Schedules and remembers [notification]. Returns whether it will be exact.
+Future<bool> addSchedule(
+  ScheduledNotification notification,
+  ChannelTarget target, {
+  required LocalNotifications local,
+  required NotifyStore store,
+  bool hasHandler = true,
+}) async {
+  notification.when.validate(DateTime.now());
+  final setup = await scheduleSetup(local, target);
+  final records = await loadSchedules(store);
+  await handOver(local, notification, target, setup, hasHandler: hasHandler);
+  records[notification.id] = (notification: notification, setup: '$setup');
+  await saveSchedules(store, records);
+  return setup.exact;
+}

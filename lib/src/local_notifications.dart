@@ -8,12 +8,26 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+import 'background_action.dart';
 import 'notify_action.dart';
 import 'notify_channel.dart';
 import 'scheduled_notification.dart';
 
 /// A tap on a local notification or on one of its buttons.
-typedef LocalTap = ({String? payload, String? actionId});
+typedef LocalTap = ({
+  String? payload,
+  String? actionId,
+  int? id,
+
+  /// The text typed by the user.
+  String? input,
+});
+
+/// Android starts here, in an isolate of its own, for buttons that do not open
+/// the app.
+@pragma('vm:entry-point')
+void notifyScopeActionEntry(NotificationResponse response) =>
+    onBackgroundTap(FlnLocalNotifications._toTap(response));
 
 /// What `NotifyScope` needs from the local-notification layer.
 abstract class LocalNotifications {
@@ -74,7 +88,16 @@ abstract class LocalNotifications {
   Future<bool> isShowing(int id, {String? title, String? body});
 
   /// Removes the notification and its schedule.
+  /// Removes the notification and its alarm.
   Future<void> cancel(int id);
+
+  /// Removes a notification that was replied to, but not its schedule: a
+  /// repeating one comes again.
+  Future<void> dismiss(int id);
+
+  /// Shows a visible notification again, silently, so that it stops waiting for
+  /// a reply to be sent.
+  Future<void> renew(int id);
 
   /// Removes all notifications and schedules.
   Future<void> cancelAll();
@@ -132,6 +155,9 @@ class FlnLocalNotifications implements LocalNotifications {
       onDidReceiveNotificationResponse: onTap == null
           ? null
           : (NotificationResponse response) => onTap(_toTap(response)),
+      onDidReceiveBackgroundNotificationResponse: onTap == null
+          ? null
+          : notifyScopeActionEntry,
     );
     try {
       await start(smallIcon);
@@ -146,8 +172,12 @@ class FlnLocalNotifications implements LocalNotifications {
     }
   }
 
-  static LocalTap _toTap(NotificationResponse response) =>
-      (payload: response.payload, actionId: response.actionId);
+  static LocalTap _toTap(NotificationResponse response) => (
+    payload: response.payload,
+    actionId: response.actionId,
+    id: response.id,
+    input: response.input,
+  );
 
   @override
   Future<void> createChannel(NotifyChannel channel, String effectiveId) async {
@@ -243,10 +273,14 @@ class FlnLocalNotifications implements LocalNotifications {
             AndroidNotificationAction(
               action.id,
               action.label,
-              cancelNotification: action.dismiss,
-              // Opens the app. Other buttons would need a receiver in the
-              // app's AndroidManifest.xml.
-              showsUserInterface: true,
+              // After a reply, the package removes it when the text was handled.
+              cancelNotification:
+                  action.dismiss && (action.hint == null || action.opensApp),
+              showsUserInterface: action.opensApp,
+              inputs: <AndroidNotificationActionInput>[
+                if (action.hint case final hint?)
+                  AndroidNotificationActionInput(label: hint),
+              ],
             ),
         ],
       ),
@@ -318,6 +352,12 @@ class FlnLocalNotifications implements LocalNotifications {
       await _channel.invokeMethod<String>('timeZone') ?? 'UTC';
 
   static const MethodChannel _channel = MethodChannel('notify_scope');
+
+  @override
+  Future<void> dismiss(int id) => _channel.invokeMethod<void>('dismiss', id);
+
+  @override
+  Future<void> renew(int id) => _channel.invokeMethod<void>('renew', id);
 
   @override
   Future<bool> canScheduleExact() async =>

@@ -107,6 +107,38 @@ A button calls the same route handler, with its id:
 ),
 ```
 
+## Buttons and replies without opening the app
+
+```dart
+await context.notify.show(
+  'chat',
+  title: 'Khaled',
+  body: 'Which floor?',
+  data: {'chat': '7'},
+  actions: const [
+    NotifyAction.reply('reply', 'Reply', hint: 'Message'),  // a text field
+    NotifyAction('read', 'Mark as read', opensApp: false),
+  ],
+);
+
+NotifyScope(onAction: onAction, ...)
+
+@pragma('vm:entry-point')                        // a top-level or static function
+Future<void> onAction(NotifyTap tap, NotifySender notify) async {
+  final chat = tap.data['chat'];
+  if (tap.actionId == 'read') await api.markRead(chat);
+  if (tap.actionId == 'reply') await api.send(chat, tap.reply!);
+}
+```
+
+While your app runs, the handler is called inside it. When the app is closed it runs on its
+own, without your widgets and without what `main()` prepares: read what you need, such as a
+login token or the chosen language, from storage or from `tap.data`. Use `notify` to show,
+schedule or cancel notifications there.
+
+After a reply the notification is removed; show it again with `id: tap.notificationId` to
+keep it. If the handler throws, it stays and the user can try again.
+
 ## Scheduling
 
 ```dart
@@ -122,7 +154,7 @@ await context.notify.cancel(1);
 ```
 
 It works with the app closed and after a restart, without changes to your manifest. Some
-phones need a setting for the latter, see [limitations](#limitations-050).
+phones need a setting for the latter, see [limitations](#limitations).
 Up to Android 11 it appears on time. Android 12 and later may delay it to save battery,
 usually by less than an hour. If your app really needs the exact minute, add
 `SCHEDULE_EXACT_ALARM` to your manifest and call `requestExactPermission()`; pass
@@ -187,6 +219,7 @@ final notifications = NotifyScopeTester.install();   // no device or Firebase ne
 // ... pump your app and press "Buy" ...
 expect(notifications.shown.single.title, 'Order placed');
 notifications.tap(notifications.shown.single);       // runs your route handler
+// or a button: notifications.tap(shown, actionId: 'reply', reply: 'Third floor');
 notifications.uninstall();
 ```
 
@@ -237,7 +270,7 @@ Release builds remove icons that only Dart code names. The manifest entry preven
 so does a name that starts with `ic_notif` or `ic_stat`. If the icon is missing anyway, your
 app's icon is used and `onError` and `debugCheck()` say so.
 
-## Limitations (0.5.1)
+## Limitations
 
 - Android + FCM only. On other platforms the widget just builds its child.
 - Switching a behaviour setting back and forth creates a new channel each time
@@ -254,7 +287,11 @@ app's icon is used and `onError` and `debugCheck()` say so.
   scheduled notifications until the app is opened again. They are then restored.
 - The same happens after a **restart** on phones that block apps from starting by themselves,
   such as Xiaomi (MIUI), unless the user allows "Autostart" for your app.
-- Pressing a button always opens the app; there is no background action or text reply.
+- Android limits how many alarms a rarely used app gets while it is closed, down to one an
+  hour; further ones wait, also with `exact: true`. Xiaomi treats apps without "Autostart"
+  this way even when they are used often.
+- `onAction` with the app closed is for short work, such as saving a value or one request to
+  your server: Android may stop it after some seconds.
 - `cancel(id)` works for notifications from `show()` and for data-only pushes that carry a
   `notification_id`. Other pushes can only be removed together, with `cancelAll()`.
 - Uses the classic FCM token (`getToken` / `onTokenRefresh`), which `firebase_messaging`

@@ -1,3 +1,16 @@
+## 0.6.0
+
+- **Buttons that do not open the app:** `NotifyAction('taken', 'Taken', opensApp: false)`
+  calls the new `NotifyScope.onAction`, also when the app is closed.
+- **Replies typed in the notification:** `NotifyAction.reply('reply', 'Reply')`; the text
+  arrives in `NotifyTap.reply`.
+- The handler gets a `NotifySender` to show, schedule or cancel notifications without a
+  `context`. `NotifyTap.notificationId` tells which notification was used.
+- Pushes: `"opensApp": false` and `"hint"` (a text field) in `data.actions`.
+- `debugCheck()` reports an `onAction` that cannot work while the app is closed.
+- `NotifyScopeTester.tap()`: `reply`.
+- No manifest changes needed.
+
 ## 0.5.1
 
 - **Fixed: no notifications in release builds with an own `androidSmallIcon`.** Android's

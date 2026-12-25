@@ -8,6 +8,7 @@ abstract final class NotifyKeys {
   static const String backgroundConfig = 'notify_scope.background_config';
   static const String topicChoices = 'notify_scope.topic_choices';
   static const String schedules = 'notify_scope.schedules';
+  static const String actionHandler = 'notify_scope.action_handler';
   static const String signOutPending = 'notify_scope.sign_out_pending';
 }
 

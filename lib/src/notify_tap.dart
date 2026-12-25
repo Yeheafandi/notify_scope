@@ -17,6 +17,8 @@ class NotifyTap {
     required this.source,
     required this.fromColdStart,
     this.actionId,
+    this.notificationId,
+    this.reply,
   });
 
   /// Message data (FCM `data` map, or the decoded local payload).
@@ -30,4 +32,11 @@ class NotifyTap {
   /// The `NotifyAction.id` of the button that was pressed; null for a tap on
   /// the notification itself.
   final String? actionId;
+
+  /// The notification's id, for example to show it again with new texts. Null
+  /// for push notifications displayed by the system.
+  final int? notificationId;
+
+  /// What the user typed, for a `NotifyAction.reply` button.
+  final String? reply;
 }

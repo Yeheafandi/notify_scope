@@ -22,6 +22,14 @@ After every reconciliation the widget stores a small snapshot (effective channel
 names, importance, default channel, small icon) in `SharedPreferences`; the handler
 reads it back to display data-only messages.
 
+## Buttons that do not open the app
+
+Android delivers these presses to a separate Dart isolate, even while the app is open. That
+isolate first offers the press to the running app, which has one second to accept it, so your
+handler sees the app's own variables. If there is no app, the isolate finds your `onAction`
+through a saved reference (the reason for `@pragma('vm:entry-point')`) and calls it with a
+sender that uses the snapshot described above. Presses are handled one at a time.
+
 ## What has been verified
 
 - Every call into `flutter_local_notifications` 22.3.3, `firebase_messaging`
@@ -56,5 +64,11 @@ reads it back to display data-only messages.
 - After a restart, with "Autostart" allowed on that phone (MIUI 13), both schedules came back
   without opening the app; the one whose time had passed meanwhile appeared at once. With
   "Autostart" off, they were missing until the app was opened.
-- **Not verified here:** weekly schedules on a phone (only in tests), scheduling on Android 12 and later, turning off a single channel on a phone (only in tests), the Android 13+ permission dialog and other manufacturers' phones.
+- Buttons that do not open the app and replies (same phone, release builds), with the app open
+  and with its process ended: the press was saved, scheduled a new reminder or updated the
+  notification, and the app stayed closed. A reply whose handler failed could be sent again;
+  after one that worked, the notification was gone.
+- Without "Autostart", that phone kept the closed app in Android's "rare" group: a second
+  reminder within the hour waited until the app was opened.
+- **Not verified here:** buttons and replies that do not open the app when they come from an FCM message (only in tests), weekly schedules on a phone (only in tests), scheduling on Android 12 and later, turning off a single channel on a phone (only in tests), the Android 13+ permission dialog and other manufacturers' phones.
   Use the checklist in `SETUP_AR.md` on a real device.

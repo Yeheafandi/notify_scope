@@ -3,8 +3,12 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- flutter_local_notifications leaves these to each app. Without them a
-         scheduled notification never appears, and nothing says why. -->
+         scheduled notification never appears and buttons that do not open the
+         app do nothing, and nothing says why. -->
     <application>
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
+            android:exported="false" />
         <receiver
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
             android:exported="false" />

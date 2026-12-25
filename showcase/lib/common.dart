@@ -28,6 +28,7 @@ class DemoApp extends StatelessWidget {
     required this.home,
     this.background = const Color(0xFFF7F7F8),
     this.optionalTopics,
+    this.onAction,
   });
 
   final Color seed;
@@ -36,6 +37,7 @@ class DemoApp extends StatelessWidget {
   final List<NotifyTopic> Function()? optionalTopics;
   final Map<String, NotifyRouteHandler> routes;
   final Widget home;
+  final NotifyActionHandler? onAction;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -44,6 +46,7 @@ class DemoApp extends StatelessWidget {
       channels: channels(),
       optionalTopics: optionalTopics?.call() ?? const [],
       routes: routes,
+      onAction: onAction,
       androidSmallIcon: '@drawable/ic_notify',
       requestPermissionOnStart: true,
       child: MaterialApp(

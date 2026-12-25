@@ -61,7 +61,12 @@ class NotifyScopeTester {
       ..enabled = notificationsEnabled
       ..launch = launchData == null
           ? null
-          : (payload: encodePayload(launchData), actionId: launchActionId);
+          : (
+              payload: encodePayload(launchData),
+              actionId: launchActionId,
+              id: null,
+              input: null,
+            );
     tester._push
       ..isReady = firebase
       ..token = token
@@ -106,18 +111,33 @@ class NotifyScopeTester {
   /// Topics currently subscribed.
   Set<String> get topics => Set<String>.unmodifiable(_topics.current);
 
-  /// Simulates a tap on [notification], or on its button [actionId].
-  void tap(ShownNotification notification, {String? actionId}) {
+  /// Simulates a tap on [notification], or on its button [actionId]. For a
+  /// `NotifyAction.reply` button, [reply] is the text the user types.
+  ///
+  /// `NotifyScope.onAction` is called for buttons that do not open the app: pump
+  /// before checking what it did.
+  void tap(ShownNotification notification, {String? actionId, String? reply}) {
     final matching = notification.actions.where((a) => a.id == actionId);
     if (actionId != null && matching.isEmpty) {
       throw ArgumentError.value(actionId, 'actionId', 'No such button');
     }
-    if (actionId == null || matching.first.dismiss) {
+    final action = actionId == null ? null : matching.first;
+    if (reply != null && action?.hint == null) {
+      throw ArgumentError.value(reply, 'reply', 'Not a reply button');
+    }
+    final opensApp = action?.opensApp ?? true;
+    final isReply = action?.hint != null;
+    if (action == null || (action.dismiss && (opensApp || !isReply))) {
       _local.shown.removeWhere((shown) => shown.id == notification.id);
     }
-    _local.onTap?.call((
+    final onTap = opensApp
+        ? _local.onTap
+        : NotifyScopeServices.instance.onAction;
+    onTap?.call((
       payload: encodePayload(notification.data),
       actionId: actionId,
+      id: notification.id,
+      input: isReply ? reply ?? '' : null,
     ));
   }
 
@@ -240,6 +260,12 @@ class _TesterLocal implements LocalNotifications {
     shown.removeWhere((n) => n.id == id);
     waiting.remove(id);
   }
+
+  @override
+  Future<void> dismiss(int id) async => shown.removeWhere((n) => n.id == id);
+
+  @override
+  Future<void> renew(int id) async {}
 
   @override
   Future<void> cancelAll() async {

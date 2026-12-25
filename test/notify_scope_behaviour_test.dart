@@ -112,6 +112,12 @@ class _FakeLocal implements LocalNotifications {
   Future<void> cancel(int id) async => alarms.remove(id);
 
   @override
+  Future<void> dismiss(int id) async {}
+
+  @override
+  Future<void> renew(int id) async {}
+
+  @override
   Future<void> cancelAll() async => alarms.clear();
 
   @override
@@ -124,8 +130,9 @@ class _FakeLocal implements LocalNotifications {
   Future<void> openSettings() async {}
 
   @override
-  Future<LocalTap?> launchTap() async =>
-      launch == null ? null : (payload: launch, actionId: null);
+  Future<LocalTap?> launchTap() async => launch == null
+      ? null
+      : (payload: launch, actionId: null, id: null, input: null);
 }
 
 class _FakePush implements PushMessaging {
@@ -283,12 +290,17 @@ void main() {
       const payload = '{"route":"order","id":"42"}';
       local
         ..launch = payload
-        ..tapDuringInit = (payload: payload, actionId: null);
+        ..tapDuringInit = (
+          payload: payload,
+          actionId: null,
+          id: null,
+          input: null,
+        );
       await pumpScope(tester);
       expect(taps, hasLength(1));
       expect(taps.single.fromColdStart, isTrue);
 
-      local.onTap!((payload: payload, actionId: null));
+      local.onTap!((payload: payload, actionId: null, id: null, input: null));
       expect(taps, hasLength(2), reason: 'later taps are separate');
       expect(taps.last.fromColdStart, isFalse);
     });

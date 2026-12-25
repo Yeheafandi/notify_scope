@@ -14,6 +14,7 @@ class Notice {
     required this.body,
     required this.payload,
     required this.actions,
+    this.quiet = false,
   });
 
   final int id;
@@ -22,6 +23,9 @@ class Notice {
   final String? body;
   final String payload;
   final List<NotifyAction> actions;
+
+  /// Do not alert again if the notification is still showing.
+  final bool quiet;
 
   Future<void> post(LocalNotifications local, {Uint8List? picture}) =>
       _show(local, picture: picture);
@@ -55,6 +59,6 @@ class Notice {
     payload: payload,
     picture: picture,
     actions: actions,
-    onlyAlertOnce: onlyAlertOnce,
+    onlyAlertOnce: onlyAlertOnce || quiet,
   );
 }
