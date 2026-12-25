@@ -367,6 +367,18 @@ void main() {
       expect(shown.actions, const [_track]);
     });
 
+    test('is not shown while a sign-out is unfinished', () async {
+      await store.write(NotifyKeys.signOutPending, 'true');
+      addTearDown(() => store.write(NotifyKeys.signOutPending, 'false'));
+      await showBackgroundMessage(
+        message,
+        local: NotifyScopeServices.instance.local,
+        store: store,
+        loadImage: (_) async => Uint8List(1),
+      );
+      expect(notifications.shown, isEmpty);
+    });
+
     test('is shown even when the image fails', () async {
       await showBackgroundMessage(
         message,

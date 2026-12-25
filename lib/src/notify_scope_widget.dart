@@ -14,6 +14,7 @@ import 'notify_action.dart';
 import 'notify_channel.dart';
 import 'notify_image.dart';
 import 'notify_report.dart';
+import 'notify_settings.dart';
 import 'notify_tap.dart';
 import 'payload.dart';
 import 'push_messaging.dart';
@@ -94,9 +95,28 @@ class NotifyScopeController {
   /// Removes the notification that [show] returned [id] for.
   Future<void> cancel(int id) => _state._cancel(id);
 
-  /// Removes all of this app's notifications, pushes included. Call it for
-  /// example when the user signs out.
+  /// Removes all of this app's notifications, pushes included.
   Future<void> cancelAll() => _state._cancelAll();
+
+  /// Call it when the user signs out, so that the next person to use the phone
+  /// does not get their messages: removes all notifications and replaces the
+  /// FCM token.
+  ///
+  /// The token is replaced in the background; if that fails, for example without
+  /// a connection, it is tried again, also after a restart, and pushes are not shown by this
+  /// package until it succeeds. [token] is null meanwhile, then
+  /// `NotifyScope.onToken` receives the new one. Topics are subscribed again,
+  /// and the user's topic choices are kept.
+  Future<void> signOut() => _state._signOut();
+
+  /// The channels and optional topics with their current state, to build a
+  /// notification settings page with a `ValueListenableBuilder`.
+  ValueListenable<NotifySettings> get settingsListenable => _state._settings;
+
+  /// Saves the user's choice for one of `NotifyScope.optionalTopics` and
+  /// subscribes or unsubscribes as soon as there is a connection.
+  Future<void> setTopicEnabled(String id, bool enabled) =>
+      _state._setTopicEnabled(id, enabled);
 
   /// Checks the setup and explains what is missing:
   /// `debugPrint('${await context.notify.debugCheck()}');`
@@ -136,6 +156,7 @@ class NotifyScope extends StatefulWidget {
     required this.child,
     this.channels = const <NotifyChannel>[NotifyChannel.general],
     this.topics = const <String>[],
+    this.optionalTopics = const <NotifyTopic>[],
     this.routes = const <String, NotifyRouteHandler>{},
     this.routeKey = 'route',
     this.onUnhandledTap,
@@ -160,6 +181,14 @@ class NotifyScope extends StatefulWidget {
   /// Public FCM topics (language, country, interests). Do not put per-user
   /// topics here: send per-user messages to the token instead.
   final List<String> topics;
+
+  /// Public topics that the user can turn off, such as offers or news. Their
+  /// choices are saved on the device. Show them on your settings page with
+  /// [NotifyScopeController.settingsListenable].
+  ///
+  /// A topic listed here follows the user's choice even if it is also in
+  /// [topics].
+  final List<NotifyTopic> optionalTopics;
 
   /// Handlers keyed by the value found under [routeKey] in the notification data.
   final Map<String, NotifyRouteHandler> routes;
@@ -294,6 +323,25 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   List<ChannelPlanItem> _plan = <ChannelPlanItem>[];
   final ValueNotifier<String?> _token = ValueNotifier<String?>(null);
   final ValueNotifier<bool?> _enabled = ValueNotifier<bool?>(null);
+  final ValueNotifier<NotifySettings> _settings = ValueNotifier<NotifySettings>(
+    const NotifySettings(),
+  );
+
+  /// Effective ids of the channels the user turned off.
+  Set<String> _blockedChannels = const <String>{};
+
+  /// The user's topic choices; null until loaded.
+  Map<String, bool>? _topicChoices;
+
+  /// The last topic sync did not finish; tried again when the app is reopened.
+  bool _topicsIncomplete = false;
+
+  /// See [isSignOutPending].
+  bool _signOutPending = false;
+  bool _replacingToken = false;
+
+  /// Completing it ends the wait before the next attempt.
+  Completer<void>? _tokenRetry;
 
   /// Device-local work: initialisation, channels, the cold-start tap.
   Future<void> _queue = Future<void>.value();
@@ -356,16 +404,26 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     if (!_supported) return;
     if (!listEquals(oldWidget.channels, widget.channels)) {
       _enqueue(_reconcileChannels);
+      _enqueue(_refreshSettings);
     }
-    if (!setEquals(oldWidget.topics.toSet(), widget.topics.toSet())) {
+    final optionalChanged = !listEquals(
+      oldWidget.optionalTopics,
+      widget.optionalTopics,
+    );
+    if (optionalChanged) _enqueue(_refreshSettings);
+    if (optionalChanged ||
+        !setEquals(oldWidget.topics.toSet(), widget.topics.toSet())) {
       _enqueueNetwork(_syncTopics);
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
     // The user may be coming back from the notification settings.
-    if (state == AppLifecycleState.resumed) unawaited(_guard(_refreshEnabled));
+    unawaited(_guard(_refreshEnabled));
+    _enqueue(_refreshSettings);
+    if (_listening) _retryNetworkWork();
   }
 
   @override
@@ -374,8 +432,10 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
+    _retryTokenNow();
     _token.dispose();
     _enabled.dispose();
+    _settings.dispose();
     super.dispose();
   }
 
@@ -424,10 +484,20 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   void _boot() {
     _enqueue(_reconcileChannels);
     _enqueue(_collectColdStartTap);
+    _enqueue(_refreshSettings);
     _enqueue(() async {
       if (_firebaseReady) {
+        await _guard(() async {
+          // Not overwritten: signOut() may already have been called.
+          if (await isSignOutPending(_store)) _signOutPending = true;
+        });
+        if (!mounted) return;
         _listenToMessaging();
-        _enqueueNetwork(_loadToken);
+        if (_signOutPending) {
+          unawaited(_guard(_replaceToken));
+        } else {
+          _enqueueNetwork(_loadToken);
+        }
         _enqueueNetwork(_syncTopics);
       } else {
         debugPrint(
@@ -539,17 +609,72 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- topics --
 
+  Future<Map<String, bool>> _loadTopicChoices() async {
+    final loaded = _topicChoices ?? await loadTopicChoices(_store);
+    return _topicChoices ??= loaded;
+  }
+
+  bool _isTopicEnabled(NotifyTopic topic) =>
+      _topicChoices?[topic.id] ?? topic.enabledByDefault;
+
+  Future<void> _refreshSettings() async {
+    await _loadTopicChoices();
+    try {
+      _blockedChannels = await _local.blockedChannels();
+    } finally {
+      _publishSettings();
+    }
+  }
+
+  void _publishSettings() {
+    if (!mounted) return;
+    _settings.value = NotifySettings(
+      channels: <({NotifyChannel channel, bool enabled})>[
+        for (final item in _plan)
+          (
+            channel: item.channel,
+            enabled: !_blockedChannels.contains(item.effectiveId),
+          ),
+      ],
+      topics: <({NotifyTopic topic, bool enabled})>[
+        for (final topic in widget.optionalTopics)
+          (topic: topic, enabled: _isTopicEnabled(topic)),
+      ],
+    );
+  }
+
+  Future<void> _setTopicEnabled(String id, bool enabled) async {
+    if (!_supported) return;
+    if (!widget.optionalTopics.any((topic) => topic.id == id)) {
+      throw ArgumentError.value(
+        id,
+        'id',
+        'Not declared in NotifyScope.optionalTopics',
+      );
+    }
+    final choices = await _loadTopicChoices();
+    choices[id] = enabled;
+    _publishSettings();
+    await saveTopicChoices(_store, choices);
+    _enqueueNetwork(_syncTopics);
+  }
+
   Future<void> _syncTopics() async {
     if (!_firebaseReady) return;
-    final result = await _topicSync.sync(
-      widget.topics.toSet(),
-      token: _token.value,
-    );
+    _topicsIncomplete = true;
+    // If this fails nothing is subscribed: the user may have turned it off.
+    await _loadTopicChoices();
+    final desired = widget.topics.toSet();
+    for (final topic in widget.optionalTopics) {
+      _isTopicEnabled(topic) ? desired.add(topic.id) : desired.remove(topic.id);
+    }
+    final result = await _topicSync.sync(desired, token: _token.value);
+    _topicsIncomplete = result.failed.isNotEmpty;
     if (result.failed.isNotEmpty) {
       _reportError(
         StateError(
           'Topic sync failed for: ${result.failed.join(', ')}. '
-          'They will be retried on the next sync.',
+          'They will be retried when the app is reopened.',
         ),
         StackTrace.current,
       );
@@ -557,6 +682,8 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   }
 
   // ------------------------------------------------------------- messaging --
+
+  bool get _listening => _subscriptions.isNotEmpty;
 
   void _listenToMessaging() {
     final push = _services.push;
@@ -585,8 +712,84 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     if (token != null) _onToken(token);
   }
 
-  void _onToken(String token) {
+  /// Work that failed earlier, usually because there was no connection.
+  void _retryNetworkWork() {
+    if (_signOutPending) {
+      _retryTokenNow();
+      unawaited(_guard(_replaceToken));
+      return;
+    }
+    if (_token.value == null) {
+      _enqueueNetwork(() async {
+        if (_token.value == null) await _loadToken();
+      });
+    }
+    if (_topicsIncomplete) {
+      _enqueueNetwork(() async {
+        if (_topicsIncomplete) await _syncTopics();
+      });
+    }
+  }
+
+  Future<void> _signOut() async {
+    if (!_supported) return;
+    final ready = _firebaseReady;
+    if (ready) {
+      _signOutPending = true;
+      _token.value = null;
+    }
+    // Remembered, in case the app is closed before the token is replaced or
+    // Firebase could not start this time.
+    await _guard(() => _store.write(NotifyKeys.signOutPending, 'true'));
+    if (ready) unawaited(_guard(_replaceToken));
+    await _cancelAll();
+  }
+
+  /// Google Play services sometimes refuse for a few minutes, even online, so
+  /// this goes on for about five before leaving it to the next reopening.
+  /// Returns false when the widget was removed meanwhile.
+  Future<bool> _deleteToken() async {
+    for (var seconds = 5; mounted; seconds *= 2) {
+      try {
+        await _services.push.deleteToken();
+        return true;
+      } catch (_) {
+        if (seconds > 160) rethrow;
+      }
+      if (!mounted) break;
+      final wait = _tokenRetry = Completer<void>();
+      final timer = Timer(Duration(seconds: seconds), _retryTokenNow);
+      await wait.future;
+      timer.cancel();
+    }
+    return false;
+  }
+
+  void _retryTokenNow() {
+    _tokenRetry?.complete();
+    _tokenRetry = null;
+  }
+
+  /// Does not use the network queue: a slow topic must not hold it back.
+  Future<void> _replaceToken() async {
+    if (_replacingToken) return;
+    _replacingToken = true;
+    try {
+      if (!await _deleteToken()) return;
+      _signOutPending = false;
+      await _store.write(NotifyKeys.signOutPending, 'false');
+    } finally {
+      _replacingToken = false;
+    }
     if (!mounted) return;
+    await _loadToken();
+    _enqueueNetwork(_syncTopics); // the new token has no subscriptions
+  }
+
+  void _onToken(String token) {
+    // While signing out, this can only be the token about to be deleted. A new
+    // token is reported twice: by getToken and by onTokenRefresh.
+    if (!mounted || _signOutPending || token == _token.value) return;
     _token.value = token;
     final callback = widget.onToken;
     if (callback == null) return;
@@ -598,7 +801,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
   }
 
   Future<void> _onForegroundMessage(RemoteMessage message) async {
-    if (!widget.showForegroundNotifications) return;
+    if (!widget.showForegroundNotifications || _signOutPending) return;
     final content = MessageContent.from(message);
     if (content == null) return;
 

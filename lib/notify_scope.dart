@@ -13,4 +13,5 @@ export 'src/notify_scope_widget.dart'
         NotifyScope,
         NotifyScopeContext,
         NotifyScopeController;
+export 'src/notify_settings.dart' show NotifySettings, NotifyTopic;
 export 'src/notify_tap.dart' show NotifyTap, NotifyTapSource;

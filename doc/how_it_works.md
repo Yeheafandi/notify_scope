@@ -8,6 +8,8 @@
 | Channel **importance, sound, vibration, badge** | Frozen after creation; the user owns them | Creates a versioned channel (`orders_v2`) and deletes the old one (`deleteReplacedChannels`) |
 | **Removed channels** | Stay in the system settings until deleted | Deletes channels you no longer declare (`deleteRemovedChannels`) |
 | **Topics** | FCM: max 2000 per instance, rate limited (429), not on web | Diffs against the last applied set (persisted), sends only the difference, retries with back-off; subscribes again when the token changes |
+| **Optional topics** | Same as topics | Saves the user's choice on the device, subscribes to the ones that are on |
+| **Sign-out** | The FCM token belongs to the app, not to a user | Deletes the token and gets a new one; until that succeeds, pushes handled by this package are not shown |
 | **Routes** | n/a | Maps `data[routeKey]` to your handler for foreground, background and cold-start taps |
 
 Topics are for **public segments**. Messages for one user must target their token.
@@ -39,5 +41,11 @@ reads it back to display data-only messages.
 - Also with real messages, and a picture that takes 8 seconds to load: the text appears
   first and the picture is added later (app open, process ended); a notification that was
   swiped away, cancelled or replaced meanwhile does not come back.
-- **Not verified here:** the Android 13+ permission dialog and other manufacturers' phones.
+- Also with real messages: turning an optional topic off stops its messages; after
+  `signOut()` the old token is refused (`UNREGISTERED`), the new one works, topics are
+  subscribed again and the user's choices are kept. Google Play services refused the
+  deletion for a few minutes at first; it was then completed on a later attempt.
+- The example's settings page, in English and Arabic, follows the system switch when the
+  user turns the app's notifications off and on again.
+- **Not verified here:** turning off a single channel on a phone (only in tests), the Android 13+ permission dialog and other manufacturers' phones.
   Use the checklist in `SETUP_AR.md` on a real device.

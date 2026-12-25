@@ -29,6 +29,9 @@ abstract class PushMessaging {
 
   Future<String?> getToken();
 
+  /// Messages sent to the current token are no longer delivered.
+  Future<void> deleteToken();
+
   /// The message whose tap launched the app, if any.
   Future<RemoteMessage?> getInitialMessage();
 }
@@ -64,6 +67,11 @@ class FirebasePushMessaging implements PushMessaging {
   Future<String?> getToken() =>
       // ignore: deprecated_member_use
       FirebaseMessaging.instance.getToken();
+
+  @override
+  Future<void> deleteToken() =>
+      // ignore: deprecated_member_use
+      FirebaseMessaging.instance.deleteToken();
 
   @override
   Future<RemoteMessage?> getInitialMessage() =>

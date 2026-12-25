@@ -1,3 +1,14 @@
+## 0.4.0
+
+- **`signOut()`** removes all notifications and replaces the FCM token, so that messages
+  for the previous user no longer arrive. Without a connection it is tried again later.
+- **`optionalTopics`**: topics the user can turn on or off with `setTopicEnabled()`. Their
+  choices are saved on the device.
+- **`settingsListenable`**: the channels and optional topics with their current state, for
+  a settings page. The example has one ready to copy.
+- The FCM token and failed topic changes are tried again when the app is reopened.
+- `onToken` is no longer called twice with the same token.
+
 ## 0.3.1
 
 - A notification with a network image appears immediately; the image is added silently

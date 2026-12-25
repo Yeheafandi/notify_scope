@@ -25,6 +25,9 @@ abstract class LocalNotifications {
 
   Future<void> deleteChannel(String effectiveId);
 
+  /// Effective ids of the channels that the user turned off.
+  Future<Set<String>> blockedChannels();
+
   Future<void> show({
     required int id,
     required String effectiveChannelId,
@@ -128,6 +131,14 @@ class FlnLocalNotifications implements LocalNotifications {
   Future<void> deleteChannel(String effectiveId) async {
     await _android?.deleteNotificationChannel(channelId: effectiveId);
   }
+
+  @override
+  Future<Set<String>> blockedChannels() async => <String>{
+    for (final channel
+        in await _android?.getNotificationChannels() ??
+            const <AndroidNotificationChannel>[])
+      if (channel.importance == Importance.none) channel.id,
+  };
 
   @override
   Future<void> show({

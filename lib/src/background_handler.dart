@@ -55,6 +55,7 @@ Future<void> showBackgroundMessage(
   if (config == null) return; // The app never ran NotifyScope on this device.
   final target = config.resolve(content.channel);
   if (target == null) return;
+  if (await isSignOutPending(store)) return;
 
   final id = content.id ?? nextNotificationId();
   final ticket = _latest[id] = Object();

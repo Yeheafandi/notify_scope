@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:notify_scope/notify_scope.dart';
 
+import 'notification_settings_page.dart';
+
 /// Stage 1 (no Firebase needed): channels, local notifications, tap routing.
 /// Stage 2 (after Firebase setup): token, topics, push messages.
 Future<void> main() async {
@@ -33,6 +35,8 @@ class _DemoAppState extends State<DemoApp> {
           'title': 'Order shipped',
           'track': 'Track',
           'later': 'Later',
+          'offers': 'Offers',
+          'offersDesc': 'Discounts and new products',
         },
         'ar': {
           'channel': 'الطلبات',
@@ -40,6 +44,8 @@ class _DemoAppState extends State<DemoApp> {
           'title': 'تم شحن طلبك',
           'track': 'تتبّع',
           'later': 'لاحقًا',
+          'offers': 'العروض',
+          'offersDesc': 'التخفيضات والمنتجات الجديدة',
         },
       };
 
@@ -65,6 +71,13 @@ class _DemoAppState extends State<DemoApp> {
         ),
       ],
       topics: ['lang_$_lang'],
+      optionalTopics: [
+        NotifyTopic(
+          'offers',
+          name: text['offers']!,
+          description: text['offersDesc'],
+        ),
+      ],
       routes: {
         'order': (tap) {
           _addLog(
@@ -99,6 +112,16 @@ class _DemoAppState extends State<DemoApp> {
             onLog: _addLog,
             onLang: (value) => setState(() => _lang = value),
             onLoud: (value) => setState(() => _loud = value),
+          ),
+          '/settings': (_) => Directionality(
+            textDirection: _lang == 'ar'
+                ? TextDirection.rtl
+                : TextDirection.ltr,
+            child: NotificationSettingsPage(
+              text: _lang == 'ar'
+                  ? NotificationSettingsText.arabic
+                  : NotificationSettingsText.english,
+            ),
           ),
           '/order': (context) => _OrderPage(
             id: ModalRoute.of(context)?.settings.arguments as String?,
@@ -210,12 +233,15 @@ class _HomePage extends StatelessWidget {
               child: const Text('Check setup'),
             ),
             OutlinedButton(
-              onPressed: notify.requestPermission,
-              child: const Text('Request notification permission'),
+              onPressed: () => Navigator.pushNamed(context, '/settings'),
+              child: const Text('Notification settings page'),
             ),
             OutlinedButton(
-              onPressed: notify.openSettings,
-              child: const Text('Open notification settings'),
+              onPressed: () async {
+                await notify.signOut();
+                onLog('signed out');
+              },
+              child: const Text('Sign out'),
             ),
             const Divider(),
             const Text('Log (newest first):'),

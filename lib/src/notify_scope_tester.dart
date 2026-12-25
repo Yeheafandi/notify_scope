@@ -42,7 +42,8 @@ class ShownNotification {
 class NotifyScopeTester {
   NotifyScopeTester._(this._previous);
 
-  /// * [firebase]: whether push is available; [token] is then the FCM token.
+  /// * [firebase]: whether push is available; [token] is then the FCM token,
+  ///   until `signOut()` replaces it.
   /// * [notificationsEnabled]: the initial state of the permission, and the
   ///   answer the user gives when asked.
   /// * [launchData]: data of a notification whose tap launched the app, and
@@ -62,7 +63,8 @@ class NotifyScopeTester {
           : (payload: encodePayload(launchData), actionId: launchActionId);
     tester._push
       ..isReady = firebase
-      ..token = token;
+      ..token = token
+      ..onTokenDeleted = tester._topics.current.clear;
     NotifyScopeServices.instance = NotifyScopeServices(
       local: tester._local,
       push: tester._push,
@@ -133,6 +135,9 @@ class _TesterLocal implements LocalNotifications {
       shown.removeWhere((n) => n.channelId == effectiveId);
 
   @override
+  Future<Set<String>> blockedChannels() async => const <String>{};
+
+  @override
   Future<void> show({
     required int id,
     required String effectiveChannelId,
@@ -189,6 +194,7 @@ class _TesterPush implements PushMessaging {
   @override
   bool isReady = false;
   String token = '';
+  void Function() onTokenDeleted = () {};
   final StreamController<RemoteMessage> messages =
       StreamController<RemoteMessage>.broadcast();
 
@@ -212,6 +218,13 @@ class _TesterPush implements PushMessaging {
 
   @override
   Future<String?> getToken() async => token;
+
+  /// Like FCM: a new token, without the subscriptions of the old one.
+  @override
+  Future<void> deleteToken() async {
+    token = '$token-new';
+    onTokenDeleted();
+  }
 
   @override
   Future<RemoteMessage?> getInitialMessage() async => null;

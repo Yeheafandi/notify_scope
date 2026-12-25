@@ -42,6 +42,11 @@ class _FakeLocal implements LocalNotifications {
   Future<void> deleteChannel(String effectiveId) async =>
       channelCalls.add('-$effectiveId');
 
+  Set<String> blocked = {};
+
+  @override
+  Future<Set<String>> blockedChannels() async => blocked;
+
   @override
   Future<void> show({
     required int id,
@@ -109,6 +114,11 @@ class _FakePush implements PushMessaging {
   @override
   Future<String?> getToken() => token();
 
+  Future<void> Function() delete = () async {};
+
+  @override
+  Future<void> deleteToken() => delete();
+
   @override
   Future<RemoteMessage?> getInitialMessage() async => initial;
 }
@@ -162,6 +172,7 @@ void main() {
     WidgetTester tester, {
     List<NotifyChannel> channels = const [_orders],
     List<String> topicNames = const [],
+    List<NotifyTopic> optionalTopics = const [],
     bool askPermission = false,
     bool deleteRemoved = true,
     void Function(Object, StackTrace)? onError,
@@ -173,6 +184,7 @@ void main() {
         child: NotifyScope(
           channels: channels,
           topics: topicNames,
+          optionalTopics: optionalTopics,
           routes: {'order': taps.add},
           requestPermissionOnStart: askPermission,
           deleteRemovedChannels: deleteRemoved,
@@ -385,6 +397,138 @@ void main() {
       );
       await pumpScope(tester, deleteRemoved: false);
       expect(local.channelCalls, isNot(contains('-promos')));
+    });
+  });
+
+  group('sign out', () {
+    late List<String> tokens;
+    var next = 1;
+    setUp(() {
+      tokens = <String>[];
+      next = 1;
+      push
+        ..isReady = true
+        ..token = (() async => 'token-$next')
+        ..delete = (() async => next++);
+    });
+    const message = RemoteMessage(data: {'title': 'x'});
+
+    testWidgets('replaces the token and subscribes again', (tester) async {
+      await pumpScope(tester, topicNames: ['a'], onToken: tokens.add);
+      await controller(tester).signOut();
+      await tester.pumpAndSettle();
+      push.tokens.add('token-2'); // Firebase also reports it here
+      await tester.pumpAndSettle();
+      expect(tokens, ['token-1', 'token-2']);
+      expect(controller(tester).token, 'token-2');
+      expect(topics.calls, ['+a', '+a']);
+
+      push.messages.add(message);
+      await tester.pumpAndSettle();
+      expect(local.shown, hasLength(1));
+    });
+
+    testWidgets('keeps trying while the app is open', (tester) async {
+      final online = push.delete;
+      var failures = 2;
+      push.delete = () =>
+          failures-- > 0 ? throw StateError('unavailable') : online();
+      await pumpScope(tester, onToken: tokens.add);
+      await controller(tester).signOut();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tokens, ['token-1']);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(tokens, ['token-1', 'token-2']);
+      expect(errors, isEmpty);
+    });
+
+    testWidgets('offline: hides messages and retries on reopening', (
+      tester,
+    ) async {
+      final online = push.delete;
+      push.delete = () async => throw StateError('offline');
+      await pumpScope(tester, onToken: tokens.add);
+      await controller(tester).signOut();
+      push.messages.add(message);
+      await tester.pumpAndSettle();
+      expect(controller(tester).token, isNull);
+      expect(local.shown, isEmpty);
+
+      push.delete = online;
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle(); // without waiting for the next attempt
+      expect(tokens, ['token-1', 'token-2']);
+    });
+
+    testWidgets('gives up after a while and reports it', (tester) async {
+      push.delete = () async => throw StateError('offline');
+      await pumpScope(tester);
+      await controller(tester).signOut();
+      for (var i = 0; i < 7; i++) {
+        await tester.pump(const Duration(seconds: 160));
+      }
+      expect(errors.single, contains('offline'));
+    });
+
+    testWidgets('is finished after a restart', (tester) async {
+      final online = push.delete;
+      push.delete = () => Completer<void>().future;
+      await pumpScope(tester, onToken: tokens.add);
+      await controller(tester).signOut();
+      await tester.pumpWidget(const SizedBox());
+
+      push.delete = online;
+      await pumpScope(tester, onToken: tokens.add);
+      expect(tokens, ['token-1', 'token-2']);
+      expect(
+        await isSignOutPending(NotifyScopeServices.instance.store),
+        isFalse,
+      );
+    });
+  });
+
+  group('settings', () {
+    const offers = NotifyTopic('offers', name: 'Offers');
+    const news = NotifyTopic('news', name: 'News', enabledByDefault: false);
+
+    testWidgets('topics follow the saved choices', (tester) async {
+      push.isReady = true;
+      await pumpScope(tester, optionalTopics: const [offers, news]);
+      expect(topics.calls, ['+offers']);
+
+      await controller(tester).setTopicEnabled('offers', false);
+      await controller(tester).setTopicEnabled('news', true);
+      await tester.pumpAndSettle();
+      expect(topics.calls, ['+offers', '-offers', '+news']);
+
+      await tester.pumpWidget(const SizedBox());
+      await pumpScope(tester, optionalTopics: const [offers, news]);
+      expect(topics.calls, hasLength(3));
+      final shown = controller(tester).settingsListenable.value.topics;
+      expect(shown.map((t) => t.enabled), [false, true]);
+      await expectLater(
+        controller(tester).setTopicEnabled('typo', true),
+        throwsArgumentError,
+      );
+    });
+
+    testWidgets('lists blocked channels and new names', (tester) async {
+      local.blocked = {'promos'};
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      final settings = controller(tester).settingsListenable;
+      expect(settings.value.channels.map((c) => c.enabled), [true, false]);
+
+      await pumpScope(
+        tester,
+        channels: const [NotifyChannel('orders', name: 'الطلبات')],
+      );
+      expect(settings.value.channels.single.channel.name, 'الطلبات');
     });
   });
 

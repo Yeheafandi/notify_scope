@@ -87,7 +87,7 @@ final id = await context.notify.show(
 );
 
 await context.notify.cancel(id);
-await context.notify.cancelAll();                // for example on sign-out
+await context.notify.cancelAll();
 ```
 
 A button calls the same route handler, with its id:
@@ -96,6 +96,44 @@ A button calls the same route handler, with its id:
 'order': (tap) => router.go(
   tap.actionId == 'track' ? '/track/${tap.data['id']}' : '/orders/${tap.data['id']}',
 ),
+```
+
+## Settings page
+
+Let users turn some topics off. Their choices are saved and applied for you:
+
+```dart
+NotifyScope(
+  optionalTopics: [NotifyTopic('offers', name: l10n.offers)],
+  ...
+)
+
+ValueListenableBuilder(
+  valueListenable: context.notify.settingsListenable,
+  builder: (context, settings, _) => Column(children: [
+    for (final (:topic, :enabled) in settings.topics)
+      SwitchListTile(
+        title: Text(topic.name),
+        value: enabled,
+        onChanged: (on) => context.notify.setTopicEnabled(topic.id, on),
+      ),
+  ]),
+)
+```
+
+A complete page to copy, with channels and the permission:
+[`notification_settings_page.dart`](https://github.com/Yeheafandi/notify_scope/blob/main/example/lib/notification_settings_page.dart).
+
+## Signing in and out
+
+```dart
+// After signing in: onToken may have run before there was a user.
+final token = context.notify.token;
+if (token != null) await api.saveToken(token);
+
+// When signing out: clears the notifications and replaces the token, so the next
+// person to use the phone does not get this user's messages.
+await context.notify.signOut();
 ```
 
 ## More on `context.notify`
@@ -156,7 +194,7 @@ Firebase: run `flutterfire configure` (it needs the Firebase CLI) or add
 The default small icon is your launcher icon, which most devices draw as a plain square.
 Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_notify'`.
 
-## Limitations (0.3.1)
+## Limitations (0.4.0)
 
 - Android + FCM only. On other platforms the widget just builds its child.
 - Switching a behaviour setting back and forth creates a new channel each time

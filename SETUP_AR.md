@@ -28,7 +28,7 @@
 ## 1) فكّ الضغط وتشغيل الاختبارات
 
 ```bash
-unzip notify_scope_0.3.1.zip
+unzip notify_scope_0.4.0.zip
 cd notify_scope
 flutter pub get
 flutter analyze
