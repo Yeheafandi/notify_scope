@@ -1,3 +1,17 @@
+## 0.5.0
+
+- **`schedule()`** shows a notification later: once (`NotifyTime.at`), every day
+  (`NotifyTime.daily`) or every week (`NotifyTime.weekly`), also when the app is closed or
+  the phone was restarted (Xiaomi phones: if the user allows "Autostart" for the app).
+  `scheduled()` lists what is waiting.
+- Schedules follow changes of the channel and of the phone's time zone.
+- On time up to Android 11; `requestExactPermission()` for apps that need precise times on
+  newer versions, where Android may otherwise delay them, usually by less than an hour.
+- No manifest changes needed: the package now has a small Android part that declares what
+  scheduling needs. It adds the `RECEIVE_BOOT_COMPLETED` permission to your app.
+- `cancel()`, `cancelAll()` and `signOut()` also remove scheduled notifications.
+- `NotifyScopeTester`: `scheduled` and `deliver()`.
+
 ## 0.4.0
 
 - **`signOut()`** removes all notifications and replaces the FCM token, so that messages

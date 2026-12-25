@@ -18,6 +18,12 @@ class NotifyAction {
   /// Whether pressing the button removes the notification.
   final bool dismiss;
 
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'label': label,
+    'dismiss': dismiss,
+  };
+
   /// Null when [json] is not a usable action.
   static NotifyAction? tryFromJson(Object? json) {
     if (json is! Map) return null;

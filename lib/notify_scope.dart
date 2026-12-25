@@ -15,3 +15,4 @@ export 'src/notify_scope_widget.dart'
         NotifyScopeController;
 export 'src/notify_settings.dart' show NotifySettings, NotifyTopic;
 export 'src/notify_tap.dart' show NotifyTap, NotifyTapSource;
+export 'src/scheduled_notification.dart' show NotifyTime, ScheduledNotification;

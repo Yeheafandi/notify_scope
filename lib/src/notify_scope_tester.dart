@@ -9,6 +9,7 @@ import 'notify_action.dart';
 import 'notify_channel.dart';
 import 'payload.dart';
 import 'push_messaging.dart';
+import 'scheduled_notification.dart';
 import 'store.dart';
 import 'topic_sync.dart';
 
@@ -87,6 +88,21 @@ class NotifyScopeTester {
   List<ShownNotification> get shown =>
       List<ShownNotification>.unmodifiable(_local.shown);
 
+  /// Notifications waiting for their time, made with `schedule()`.
+  List<ShownNotification> get scheduled => List<ShownNotification>.unmodifiable(
+    _local.waiting.values.map((entry) => entry.notification),
+  );
+
+  /// Simulates that the time of [notification], one of [scheduled], has come.
+  void deliver(ShownNotification notification) {
+    final entry = _local.waiting[notification.id];
+    if (entry == null) {
+      throw ArgumentError.value(notification.id, 'id', 'Not scheduled');
+    }
+    if (!entry.when.repeats) _local.waiting.remove(notification.id);
+    _local.put(entry.notification);
+  }
+
   /// Topics currently subscribed.
   Set<String> get topics => Set<String>.unmodifiable(_topics.current);
 
@@ -159,7 +175,11 @@ class _TesterLocal implements LocalNotifications {
       hasImage: picture != null,
       actions: actions,
     );
-    final index = shown.indexWhere((n) => n.id == id);
+    put(notification);
+  }
+
+  void put(ShownNotification notification) {
+    final index = shown.indexWhere((n) => n.id == notification.id);
     if (index < 0) {
       shown.add(notification);
     } else {
@@ -167,15 +187,62 @@ class _TesterLocal implements LocalNotifications {
     }
   }
 
+  final Map<int, ({ShownNotification notification, NotifyTime when})> waiting =
+      <int, ({ShownNotification notification, NotifyTime when})>{};
+
+  @override
+  Future<void> schedule({
+    required int id,
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    required NotifyTime when,
+    required String timeZone,
+    required bool exact,
+    required String title,
+    String? body,
+    String? payload,
+    List<NotifyAction> actions = const <NotifyAction>[],
+  }) async => waiting[id] = (
+    notification: ShownNotification(
+      id: id,
+      channelId: effectiveChannelId,
+      title: title,
+      body: body,
+      data: decodePayload(payload),
+      hasImage: false,
+      actions: actions,
+    ),
+    when: when,
+  );
+
+  @override
+  Future<Set<int>> pendingIds() async => waiting.keys.toSet();
+
+  @override
+  Future<String> timeZone() async => 'UTC';
+
+  @override
+  Future<bool> canScheduleExact() async => true;
+
+  @override
+  Future<bool> requestExact() async => true;
+
   @override
   Future<bool> isShowing(int id, {String? title, String? body}) async =>
       shown.any((n) => n.id == id && n.title == title && n.body == body);
 
   @override
-  Future<void> cancel(int id) async => shown.removeWhere((n) => n.id == id);
+  Future<void> cancel(int id) async {
+    shown.removeWhere((n) => n.id == id);
+    waiting.remove(id);
+  }
 
   @override
-  Future<void> cancelAll() async => shown.clear();
+  Future<void> cancelAll() async {
+    shown.clear();
+    waiting.clear();
+  }
 
   @override
   Future<bool> requestPermission() async => enabled;

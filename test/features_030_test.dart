@@ -330,6 +330,29 @@ void main() {
     });
   });
 
+  testWidgets('NotifyScopeTester delivers scheduled notifications', (
+    tester,
+  ) async {
+    final notify = await pumpScope(tester);
+    await notify.schedule(
+      'orders',
+      when: const NotifyTime.daily(9),
+      title: 'daily',
+      data: const {'route': 'order'},
+    );
+    await notify.schedule(
+      'orders',
+      when: NotifyTime.at(DateTime.now().add(const Duration(days: 1))),
+      title: 'once',
+    );
+    expect(notifications.shown, isEmpty);
+    notifications.scheduled.forEach(notifications.deliver);
+    expect(notifications.shown.map((n) => n.title), ['daily', 'once']);
+    expect(notifications.scheduled.single.title, 'daily');
+    notifications.tap(notifications.shown.first);
+    expect(taps, hasLength(1));
+  });
+
   group('background message', () {
     const message = RemoteMessage(
       data: {

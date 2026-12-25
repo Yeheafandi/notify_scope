@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:notify_scope/notify_scope.dart';
 import 'package:notify_scope/src/local_notifications.dart';
 import 'package:notify_scope/src/push_messaging.dart';
+import 'package:notify_scope/src/scheduled_notification.dart';
 import 'package:notify_scope/src/store.dart';
 import 'package:notify_scope/src/topic_sync.dart';
 
@@ -61,14 +62,55 @@ class _FakeLocal implements LocalNotifications {
     bool onlyAlertOnce = false,
   }) async => shown.add((id: id, channel: effectiveChannelId, title: title));
 
+  final Map<int, ({String channel, NotifyTime when, String zone, bool exact})>
+  alarms = {};
+  int handOvers = 0;
+  String zone = 'Asia/Damascus';
+  bool exactAllowed = true;
+
+  @override
+  Future<void> schedule({
+    required int id,
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    required NotifyTime when,
+    required String timeZone,
+    required bool exact,
+    required String title,
+    String? body,
+    String? payload,
+    List<NotifyAction> actions = const [],
+  }) async {
+    handOvers++;
+    alarms[id] = (
+      channel: effectiveChannelId,
+      when: when,
+      zone: timeZone,
+      exact: exact,
+    );
+  }
+
+  @override
+  Future<Set<int>> pendingIds() async => alarms.keys.toSet();
+
+  @override
+  Future<String> timeZone() async => zone;
+
+  @override
+  Future<bool> canScheduleExact() async => exactAllowed;
+
+  @override
+  Future<bool> requestExact() async => exactAllowed = true;
+
   @override
   Future<bool> isShowing(int id, {String? title, String? body}) async => true;
 
   @override
-  Future<void> cancel(int id) async {}
+  Future<void> cancel(int id) async => alarms.remove(id);
 
   @override
-  Future<void> cancelAll() async {}
+  Future<void> cancelAll() async => alarms.clear();
 
   @override
   Future<bool> requestPermission() => permission();
@@ -529,6 +571,142 @@ void main() {
         channels: const [NotifyChannel('orders', name: 'الطلبات')],
       );
       expect(settings.value.channels.single.channel.name, 'الطلبات');
+    });
+  });
+
+  group('schedule', () {
+    // Far from now, so that the test does not depend on the time of day.
+    final daily = NotifyTime.daily((DateTime.now().hour + 12) % 24);
+    final tomorrow = NotifyTime.at(DateTime.now().add(const Duration(days: 1)));
+    Future<void> restart(
+      WidgetTester tester, {
+      List<NotifyChannel> channels = const [_orders],
+    }) async {
+      await tester.pumpWidget(const SizedBox());
+      await pumpScope(tester, channels: channels);
+    }
+
+    testWidgets('is listed until cancelled', (tester) async {
+      await pumpScope(tester);
+      final notify = controller(tester);
+      final id = await notify.schedule('orders', when: daily, title: 'a');
+      await notify.schedule('orders', when: tomorrow, title: 'b', id: 7);
+      await notify.schedule('orders', when: daily, title: 'c', id: 7);
+      expect((await notify.scheduled()).map((s) => s.title), ['a', 'c']);
+      expect(local.alarms[7]!.zone, 'Asia/Damascus');
+
+      await notify.cancel(id);
+      expect((await notify.scheduled()).single.id, 7);
+      // Cancelled right after being scheduled, without waiting.
+      final pending = notify.schedule('orders', when: daily, title: 'd', id: 8);
+      await notify.cancel(8);
+      await pending;
+      expect(local.alarms.keys, [7]);
+      await notify.signOut();
+      expect(await notify.scheduled(), isEmpty);
+      expect(local.alarms, isEmpty);
+
+      await expectLater(
+        notify.schedule(
+          'orders',
+          when: NotifyTime.at(DateTime(2020)),
+          title: 'x',
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    testWidgets('moves to the new channel version and time zone', (
+      tester,
+    ) async {
+      await pumpScope(tester);
+      await controller(
+        tester,
+      ).schedule('orders', when: daily, title: 'a', id: 1);
+      await pumpScope(tester, channels: const [_quietOrders]);
+      expect(local.alarms[1]!.channel, 'orders_v2');
+      final before = local.handOvers;
+      await pumpScope(tester, channels: const [_quietOrders, _promos]);
+      expect(local.handOvers, before);
+
+      local.zone = 'Europe/Berlin';
+      tester.binding
+        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(local.alarms[1]!.zone, 'Europe/Berlin');
+    });
+
+    testWidgets('is restored after a force stop', (tester) async {
+      await pumpScope(tester);
+      await controller(
+        tester,
+      ).schedule('orders', when: tomorrow, title: 'a', id: 1);
+      local.alarms.clear();
+      await restart(tester);
+      expect(local.alarms.keys, [1]);
+    });
+
+    testWidgets('a past one is shown if still waiting, else forgotten', (
+      tester,
+    ) async {
+      ScheduleRecord past(int id) => (
+        notification: ScheduledNotification(
+          id: id,
+          channel: 'orders',
+          when: NotifyTime.at(DateTime(2020)),
+          title: 'x',
+          body: null,
+          data: const {},
+          actions: const [],
+          exact: false,
+        ),
+        setup: '',
+      );
+      await saveSchedules(NotifyScopeServices.instance.store, {
+        1: past(1),
+        2: past(2),
+      });
+      local.alarms[1] = (channel: '', when: daily, zone: '', exact: false);
+      await pumpScope(tester);
+      expect(local.alarms.keys, [1]);
+      expect(local.alarms[1]!.when.date!.year, greaterThan(2020));
+      expect((await loadSchedules(NotifyScopeServices.instance.store)).keys, [
+        1,
+      ]);
+    });
+
+    testWidgets('a repeating one that may be late is left alone', (
+      tester,
+    ) async {
+      local.exactAllowed = false;
+      await pumpScope(tester);
+      final now = DateTime.now();
+      await controller(tester).schedule(
+        'orders',
+        when: NotifyTime.daily(now.hour, now.minute),
+        title: 'a',
+      );
+      await restart(tester);
+      expect(local.handOvers, 1);
+    });
+
+    testWidgets('exact needs permission', (tester) async {
+      local.exactAllowed = false;
+      await pumpScope(tester);
+      final notify = controller(tester);
+      await notify.schedule(
+        'orders',
+        when: daily,
+        title: 'a',
+        id: 1,
+        exact: true,
+      );
+      expect(errors.single, contains('requestExactPermission'));
+      expect(local.alarms[1]!.exact, isFalse);
+      expect(await notify.requestExactPermission(), isTrue);
+      await tester.pumpAndSettle();
+      expect(local.alarms[1]!.exact, isTrue);
     });
   });
 

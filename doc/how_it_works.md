@@ -9,6 +9,7 @@
 | **Removed channels** | Stay in the system settings until deleted | Deletes channels you no longer declare (`deleteRemovedChannels`) |
 | **Topics** | FCM: max 2000 per instance, rate limited (429), not on web | Diffs against the last applied set (persisted), sends only the difference, retries with back-off; subscribes again when the token changes |
 | **Optional topics** | Same as topics | Saves the user's choice on the device, subscribes to the ones that are on |
+| **Schedules** | Alarms keep the channel and time zone they were made with, and are lost on "Force stop" | Remembers them; hands them to Android again on start and when the channel version or time zone changes |
 | **Sign-out** | The FCM token belongs to the app, not to a user | Deletes the token and gets a new one; until that succeeds, pushes handled by this package are not shown |
 | **Routes** | n/a | Maps `data[routeKey]` to your handler for foreground, background and cold-start taps |
 
@@ -47,5 +48,13 @@ reads it back to display data-only messages.
   deletion for a few minutes at first; it was then completed on a later attempt.
 - The example's settings page, in English and Arabic, follows the system switch when the
   user turns the app's notifications off and on again.
-- **Not verified here:** turning off a single channel on a phone (only in tests), the Android 13+ permission dialog and other manufacturers' phones.
+- Scheduling (Android 11): a single notification appeared 61 seconds after being scheduled
+  for a minute later, with the app's process ended, and its tap opened the right page. A
+  daily one appeared within 1 second and set itself for the next day. Schedules came back
+  after an app update and after "Force stop" and reopening, and moved to a new channel
+  version.
+- After a restart, with "Autostart" allowed on that phone (MIUI 13), both schedules came back
+  without opening the app; the one whose time had passed meanwhile appeared at once. With
+  "Autostart" off, they were missing until the app was opened.
+- **Not verified here:** weekly schedules on a phone (only in tests), scheduling on Android 12 and later, turning off a single channel on a phone (only in tests), the Android 13+ permission dialog and other manufacturers' phones.
   Use the checklist in `SETUP_AR.md` on a real device.

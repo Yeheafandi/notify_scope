@@ -2,7 +2,7 @@ name: notify_scope
 description: >-
   One widget that manages Android notifications: channels, FCM topics and tap
   routing, and re-applies runtime values such as the user's language or preferences.
-version: 0.4.0
+version: 0.5.0
 repository: https://github.com/Yeheafandi/notify_scope
 issue_tracker: https://github.com/Yeheafandi/notify_scope/issues
 topics:
@@ -25,6 +25,7 @@ dependencies:
   flutter_local_notifications: ^22.3.3
   http: ^1.2.0
   shared_preferences: ^2.5.0
+  timezone: ^0.11.0
 
 dev_dependencies:
   flutter_test:
@@ -33,3 +34,10 @@ dev_dependencies:
 
 platforms:
   android:
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.github.yeheafandi.notify_scope
+        pluginClass: NotifyScopePlugin

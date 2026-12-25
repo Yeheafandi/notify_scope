@@ -35,6 +35,8 @@ class _DemoAppState extends State<DemoApp> {
           'title': 'Order shipped',
           'track': 'Track',
           'later': 'Later',
+          'minute': 'Scheduled a minute ago',
+          'daily': 'Your daily reminder',
           'offers': 'Offers',
           'offersDesc': 'Discounts and new products',
         },
@@ -44,6 +46,8 @@ class _DemoAppState extends State<DemoApp> {
           'title': 'تم شحن طلبك',
           'track': 'تتبّع',
           'later': 'لاحقًا',
+          'minute': 'جُدول قبل دقيقة',
+          'daily': 'تذكيرك اليومي',
           'offers': 'العروض',
           'offersDesc': 'التخفيضات والمنتجات الجديدة',
         },
@@ -223,6 +227,40 @@ class _HomePage extends StatelessWidget {
                 ],
               ),
               child: const Text('Show with image and buttons'),
+            ),
+            FilledButton.tonal(
+              onPressed: () async {
+                await notify.schedule(
+                  'orders',
+                  when: NotifyTime.at(
+                    DateTime.now().add(const Duration(minutes: 1)),
+                  ),
+                  title: title,
+                  body: text['minute'],
+                  data: data,
+                );
+                onLog('waiting: ${(await notify.scheduled()).length}');
+              },
+              child: const Text('Remind me in a minute'),
+            ),
+            FilledButton.tonal(
+              onPressed: () async {
+                final time = await showTimePicker(
+                  context: context,
+                  initialTime: TimeOfDay.now(),
+                );
+                if (time == null) return;
+                await notify.schedule(
+                  'orders',
+                  id: 1, // choosing another time replaces the reminder
+                  when: NotifyTime.daily(time.hour, time.minute),
+                  title: title,
+                  body: text['daily'],
+                  data: data,
+                );
+                onLog('waiting: ${(await notify.scheduled()).length}');
+              },
+              child: const Text('Remind me every day...'),
             ),
             OutlinedButton(
               onPressed: notify.cancelAll,

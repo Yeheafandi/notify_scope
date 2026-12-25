@@ -4,12 +4,13 @@
 // `initialize` and `show`; `deleteNotificationChannel` takes `channelId:`).
 // If a signature differs in your version, this is the only file to adjust.
 
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import 'notify_action.dart';
 import 'notify_channel.dart';
+import 'scheduled_notification.dart';
 
 /// A tap on a local notification or on one of its buttons.
 typedef LocalTap = ({String? payload, String? actionId});
@@ -41,12 +42,39 @@ abstract class LocalNotifications {
     bool onlyAlertOnce,
   });
 
+  /// Shows the notification later. A schedule with the same [id] is replaced.
+  Future<void> schedule({
+    required int id,
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    required NotifyTime when,
+    required String timeZone,
+    required bool exact,
+    required String title,
+    String? body,
+    String? payload,
+    List<NotifyAction> actions,
+  });
+
+  /// Ids of the scheduled notifications that Android has not shown yet.
+  Future<Set<int>> pendingIds();
+
+  /// The phone's time zone, e.g. `Asia/Damascus`.
+  Future<String> timeZone();
+
+  Future<bool> canScheduleExact();
+
+  Future<bool> requestExact();
+
   /// Whether notification [id] is still in the notification shade with this
   /// text: another message may have replaced it, even from another isolate.
   Future<bool> isShowing(int id, {String? title, String? body});
 
+  /// Removes the notification and its schedule.
   Future<void> cancel(int id);
 
+  /// Removes all notifications and schedules.
   Future<void> cancelAll();
 
   Future<bool> requestPermission();
@@ -152,47 +180,139 @@ class FlnLocalNotifications implements LocalNotifications {
     Uint8List? picture,
     List<NotifyAction> actions = const <NotifyAction>[],
     bool onlyAlertOnce = false,
-  }) async {
-    final bitmap = picture == null ? null : ByteArrayAndroidBitmap(picture);
-    await _plugin.show(
-      id: id,
-      title: title,
+  }) => _plugin.show(
+    id: id,
+    title: title,
+    body: body,
+    notificationDetails: _details(
+      effectiveChannelId: effectiveChannelId,
+      channelName: channelName,
+      importance: importance,
       body: body,
-      notificationDetails: NotificationDetails(
-        android: AndroidNotificationDetails(
-          effectiveChannelId,
-          channelName,
-          importance: importance.toFln(),
-          priority: importance.toPriority(),
-          // A thumbnail when collapsed, the whole picture when expanded.
-          largeIcon: bitmap,
-          // Without a picture, a long body expands to its full length.
-          styleInformation: bitmap != null
-              ? BigPictureStyleInformation(
-                  bitmap,
-                  summaryText: body,
-                  hideExpandedLargeIcon: true,
-                )
-              : body == null
-              ? null
-              : BigTextStyleInformation(body),
-          onlyAlertOnce: onlyAlertOnce,
-          actions: <AndroidNotificationAction>[
-            for (final action in actions)
-              AndroidNotificationAction(
-                action.id,
-                action.label,
-                cancelNotification: action.dismiss,
-                // Opens the app. Other buttons would need a receiver in the
-                // app's AndroidManifest.xml.
-                showsUserInterface: true,
-              ),
-          ],
-        ),
+      picture: picture,
+      actions: actions,
+      onlyAlertOnce: onlyAlertOnce,
+    ),
+    payload: payload,
+  );
+
+  static NotificationDetails _details({
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    required String? body,
+    required List<NotifyAction> actions,
+    Uint8List? picture,
+    bool onlyAlertOnce = false,
+  }) {
+    final bitmap = picture == null ? null : ByteArrayAndroidBitmap(picture);
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        effectiveChannelId,
+        channelName,
+        importance: importance.toFln(),
+        priority: importance.toPriority(),
+        // A thumbnail when collapsed, the whole picture when expanded.
+        largeIcon: bitmap,
+        // Without a picture, a long body expands to its full length.
+        styleInformation: bitmap != null
+            ? BigPictureStyleInformation(
+                bitmap,
+                summaryText: body,
+                hideExpandedLargeIcon: true,
+              )
+            : body == null
+            ? null
+            : BigTextStyleInformation(body),
+        onlyAlertOnce: onlyAlertOnce,
+        actions: <AndroidNotificationAction>[
+          for (final action in actions)
+            AndroidNotificationAction(
+              action.id,
+              action.label,
+              cancelNotification: action.dismiss,
+              // Opens the app. Other buttons would need a receiver in the
+              // app's AndroidManifest.xml.
+              showsUserInterface: true,
+            ),
+        ],
       ),
-      payload: payload,
     );
   }
+
+  @override
+  Future<void> schedule({
+    required int id,
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    required NotifyTime when,
+    required String timeZone,
+    required bool exact,
+    required String title,
+    String? body,
+    String? payload,
+    List<NotifyAction> actions = const <NotifyAction>[],
+  }) => _plugin.zonedSchedule(
+    id: id,
+    title: title,
+    body: body,
+    scheduledDate: _zoned(when, timeZone),
+    notificationDetails: _details(
+      effectiveChannelId: effectiveChannelId,
+      channelName: channelName,
+      importance: importance,
+      body: body,
+      actions: actions,
+    ),
+    androidScheduleMode: exact
+        ? AndroidScheduleMode.exactAllowWhileIdle
+        : AndroidScheduleMode.inexactAllowWhileIdle,
+    payload: payload,
+    matchDateTimeComponents: !when.repeats
+        ? null
+        : when.weekday == null
+        ? DateTimeComponents.time
+        : DateTimeComponents.dayOfWeekAndTime,
+  );
+
+  /// The plugin passes on only the zone's name and the local time; Android
+  /// itself applies daylight saving when it repeats. So the current offset is
+  /// enough here, and the package's large time zone database is not needed.
+  static tz.TZDateTime _zoned(NotifyTime when, String timeZone) {
+    final date = when.date;
+    if (date != null) return tz.TZDateTime.from(date, tz.UTC);
+    final next = when.next(DateTime.now());
+    final zone = tz.TimeZone(
+      next.timeZoneOffset,
+      isDst: false,
+      abbreviation: next.timeZoneName,
+    );
+    return tz.TZDateTime.from(
+      next,
+      tz.Location(timeZone, const <int>[], const <int>[], <tz.TimeZone>[zone]),
+    );
+  }
+
+  @override
+  Future<Set<int>> pendingIds() async => <int>{
+    for (final request in await _plugin.pendingNotificationRequests())
+      request.id,
+  };
+
+  @override
+  Future<String> timeZone() async =>
+      await _channel.invokeMethod<String>('timeZone') ?? 'UTC';
+
+  static const MethodChannel _channel = MethodChannel('notify_scope');
+
+  @override
+  Future<bool> canScheduleExact() async =>
+      (await _android?.canScheduleExactNotifications()) ?? false;
+
+  @override
+  Future<bool> requestExact() async =>
+      (await _android?.requestExactAlarmsPermission()) ?? false;
 
   @override
   Future<bool> isShowing(int id, {String? title, String? body}) async {

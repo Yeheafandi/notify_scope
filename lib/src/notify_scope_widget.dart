@@ -18,6 +18,7 @@ import 'notify_settings.dart';
 import 'notify_tap.dart';
 import 'payload.dart';
 import 'push_messaging.dart';
+import 'scheduled_notification.dart';
 import 'store.dart';
 import 'topic_sync.dart';
 
@@ -92,10 +93,58 @@ class NotifyScopeController {
     id: id ?? nextNotificationId(),
   );
 
-  /// Removes the notification that [show] returned [id] for.
+  /// Shows a notification later, even if the app is closed or the phone was
+  /// restarted (some phones, such as Xiaomi's, only allow that if the user
+  /// enables "Autostart"): `when: NotifyTime.daily(9)`. The other values are as in [show];
+  /// images are not supported.
+  ///
+  /// It appears on time up to Android 11. Newer versions may delay it, usually
+  /// by less than an hour, unless the app may use exact times: see
+  /// [requestExactPermission]. With [exact], a missing permission is reported
+  /// through `NotifyScope.onError`; the notification is scheduled anyway.
+  ///
+  /// The texts are saved as they are now: when the language changes, schedule
+  /// again with the same [id], which replaces the earlier one.
+  ///
+  /// Returns the id, for [cancel]. Give a fixed [id] to anything you schedule
+  /// on every start, or each start adds another one.
+  Future<int> schedule(
+    String channel, {
+    required NotifyTime when,
+    required String title,
+    String? body,
+    Map<String, dynamic> data = const <String, dynamic>{},
+    List<NotifyAction> actions = const <NotifyAction>[],
+    bool exact = false,
+    int? id,
+  }) => _state._schedule(
+    ScheduledNotification(
+      id: id ?? nextNotificationId(),
+      channel: channel,
+      when: when,
+      title: title,
+      body: body,
+      data: data,
+      actions: actions,
+      exact: exact,
+    ),
+  );
+
+  /// The notifications made with [schedule] that are still to come.
+  Future<List<ScheduledNotification>> scheduled() => _state._scheduled();
+
+  /// Asks for permission to schedule at exact times (Android 12+, opens the
+  /// system settings). Your `AndroidManifest.xml` must declare
+  /// `SCHEDULE_EXACT_ALARM`; Google Play only accepts it from apps that need
+  /// it, such as alarms and calendars.
+  Future<bool> requestExactPermission() => _state._requestExactPermission();
+
+  /// Removes the notification with this [id], and its schedule if it was made
+  /// with [schedule].
   Future<void> cancel(int id) => _state._cancel(id);
 
-  /// Removes all of this app's notifications, pushes included.
+  /// Removes all of this app's notifications, pushes and scheduled ones
+  /// included.
   Future<void> cancelAll() => _state._cancelAll();
 
   /// Call it when the user signs out, so that the next person to use the phone
@@ -352,6 +401,9 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   bool _localInitialized = false;
 
+  /// Schedules were handed to Android again since the app started.
+  bool _schedulesRestored = false;
+
   /// Why no channel is available yet, reported by `show`.
   (Object, StackTrace)? _setupError;
 
@@ -423,6 +475,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     // The user may be coming back from the notification settings.
     unawaited(_guard(_refreshEnabled));
     _enqueue(_refreshSettings);
+    _enqueue(_restoreSchedules); // the time zone may have changed
     if (_listening) _retryNetworkWork();
   }
 
@@ -453,6 +506,13 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
         if (!mounted) return;
         await _guard(task);
       });
+
+  /// Like [_enqueue], for work whose result or error belongs to the caller.
+  Future<T> _inQueue<T>(Future<T> Function() task) {
+    final result = _queue.then((_) => task());
+    _queue = result.then((_) {}, onError: (_) {});
+    return result;
+  }
 
   Future<void> _guard(Future<void> Function() step) async {
     try {
@@ -528,6 +588,7 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
       if (_plan.isEmpty) _setupError = (error, stack);
       rethrow;
     }
+    await _guard(_restoreSchedules);
     if (mounted) {
       widget.onChannelsReady?.call(Map<String, String>.of(_effectiveIds));
     }
@@ -606,6 +667,149 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
 
   ChannelTarget? get _defaultChannel =>
       _plan.isEmpty ? null : _plan.first.toTarget();
+
+  // ------------------------------------------------------------- schedules --
+
+  Future<int> _schedule(ScheduledNotification notification) async {
+    if (!_supported) {
+      debugPrint(
+        '[NotifyScope] schedule() ignored: Android only in this version.',
+      );
+      return notification.id;
+    }
+    notification.when.validate(DateTime.now());
+    await _inQueue(() async {
+      final target = _requireChannel(notification.channel);
+      final setup = await _scheduleSetup(target);
+      if (notification.exact && !setup.exact) {
+        _reportError(
+          StateError(
+            'Exact times are not allowed: notification ${notification.id} is '
+            'scheduled approximately. See requestExactPermission().',
+          ),
+          StackTrace.current,
+        );
+      }
+      final records = await loadSchedules(_store);
+      await _handOver(notification, target, setup);
+      records[notification.id] = (notification: notification, setup: '$setup');
+      await saveSchedules(_store, records);
+    });
+    return notification.id;
+  }
+
+  Future<({String channel, String zone, bool exact})> _scheduleSetup(
+    ChannelTarget target,
+  ) async => (
+    channel: target.effectiveId,
+    zone: await _local.timeZone(),
+    // Whenever allowed, even if not asked for: up to Android 11 no permission
+    // is needed, and an approximate daily alarm may be many hours late there.
+    exact: await _local.canScheduleExact(),
+  );
+
+  Future<void> _handOver(
+    ScheduledNotification notification,
+    ChannelTarget target,
+    ({String channel, String zone, bool exact}) setup,
+  ) {
+    var when = notification.when;
+    final soon = DateTime.now().add(const Duration(seconds: 1));
+    if (when.date?.isBefore(soon) ?? false) when = NotifyTime.at(soon);
+    return _local.schedule(
+      id: notification.id,
+      effectiveChannelId: setup.channel,
+      channelName: target.name,
+      importance: target.importance,
+      when: when,
+      timeZone: setup.zone,
+      exact: setup.exact,
+      title: notification.title,
+      body: notification.body,
+      payload: encodePayload(notification.data),
+      actions: notification.actions,
+    );
+  }
+
+  static bool _isOver(ScheduledNotification notification, Set<int> pending) {
+    final date = notification.when.date;
+    return date != null &&
+        !date.isAfter(DateTime.now()) &&
+        !pending.contains(notification.id);
+  }
+
+  /// Hands schedules to Android again when their channel, the time zone or the
+  /// precision changed, and once per start: "Force stop" removes the alarms
+  /// without telling the app.
+  Future<void> _restoreSchedules() async {
+    final records = await loadSchedules(_store);
+    final first = !_schedulesRestored;
+    _schedulesRestored = true;
+    if (records.isEmpty) return;
+    final pending = await _local.pendingIds();
+    var changed = false;
+    for (final (:notification, setup: oldSetup) in records.values.toList()) {
+      final id = notification.id;
+      if (_isOver(notification, pending)) {
+        records.remove(id);
+        changed = true;
+        continue;
+      }
+      final target = _findChannel(notification.channel) ?? _defaultChannel;
+      if (target == null) return;
+      final setup = await _scheduleSetup(target);
+      if ('$setup' == oldSetup) {
+        // Android may still be about to show the last one, a little late.
+        // Scheduling again now would skip it.
+        final now = DateTime.now();
+        final maybeLate =
+            notification.when.repeats &&
+            pending.contains(id) &&
+            now.difference(notification.when.previous(now)) <
+                Duration(minutes: setup.exact ? 1 : 60);
+        if (maybeLate) _schedulesRestored = false; // at the next occasion
+        if (!first || maybeLate) continue;
+      }
+      await _handOver(notification, target, setup);
+      records[id] = (notification: notification, setup: '$setup');
+      changed = true;
+    }
+    if (changed) await saveSchedules(_store, records);
+  }
+
+  Future<List<ScheduledNotification>> _scheduled() async {
+    if (!_supported) return const <ScheduledNotification>[];
+    return _inQueue(() async {
+      final records = await loadSchedules(_store);
+      final pending = await _local.pendingIds();
+      return <ScheduledNotification>[
+        for (final record in records.values)
+          if (!_isOver(record.notification, pending)) record.notification,
+      ];
+    });
+  }
+
+  /// Forgets schedules, all of them when [id] is null. In the queue, so that a
+  /// `schedule` called just before is removed too.
+  Future<void> _forgetSchedules([int? id]) => _inQueue(() async {
+    final records = await loadSchedules(_store);
+    final removed = id == null
+        ? records.keys.toList()
+        : <int>[if (records.containsKey(id)) id];
+    if (removed.isEmpty) return;
+    for (final id in removed) {
+      await _local.cancel(id);
+      records.remove(id);
+    }
+    await saveSchedules(_store, records);
+  });
+
+  Future<bool> _requestExactPermission() async {
+    if (!_supported) return false;
+    final granted = await _local.requestExact();
+    _enqueue(_restoreSchedules);
+    return granted;
+  }
 
   // ---------------------------------------------------------------- topics --
 
@@ -979,12 +1183,14 @@ class _NotifyScopeState extends State<NotifyScope> with WidgetsBindingObserver {
     if (!_supported) return;
     _pendingShows.remove(id);
     await _local.cancel(id);
+    await _forgetSchedules(id);
   }
 
   Future<void> _cancelAll() async {
     if (!_supported) return;
     _pendingShows.clear();
     await _local.cancelAll();
+    await _forgetSchedules();
   }
 
   Future<NotifyReport> _debugCheck() async {

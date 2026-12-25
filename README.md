@@ -98,6 +98,27 @@ A button calls the same route handler, with its id:
 ),
 ```
 
+## Scheduling
+
+```dart
+await context.notify.schedule(
+  'reminders',
+  id: 1,                                         // scheduling again replaces it
+  when: const NotifyTime.daily(9),               // 09:00, or .weekly(DateTime.friday, 18, 30)
+  title: 'Time for your medicine',               // or .at(appointment)
+);
+
+await context.notify.scheduled();                // what is waiting
+await context.notify.cancel(1);
+```
+
+It works with the app closed and after a restart, without changes to your manifest. Some
+phones need a setting for the latter, see [limitations](#limitations-050).
+Up to Android 11 it appears on time. Android 12 and later may delay it to save battery,
+usually by less than an hour. If your app really needs the exact minute, add
+`SCHEDULE_EXACT_ALARM` to your manifest and call `requestExactPermission()`; pass
+`exact: true` to be told, through `onError`, when the permission is missing.
+
 ## Settings page
 
 Let users turn some topics off. Their choices are saved and applied for you:
@@ -145,6 +166,7 @@ await context.notify.signOut();
 | `enabledListenable` | Rebuild when the user allows or blocks notifications |
 | `tokenListenable` | Rebuild when the FCM token arrives |
 | `channelId('orders')` | The real Android channel id, for your server |
+| `scheduled()` | List the scheduled notifications |
 | `debugCheck()` | Report what is missing in the setup |
 
 ## Testing your app
@@ -194,7 +216,7 @@ Firebase: run `flutterfire configure` (it needs the Firebase CLI) or add
 The default small icon is your launcher icon, which most devices draw as a plain square.
 Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_notify'`.
 
-## Limitations (0.4.0)
+## Limitations (0.5.0)
 
 - Android + FCM only. On other platforms the widget just builds its child.
 - Switching a behaviour setting back and forth creates a new channel each time
@@ -204,7 +226,13 @@ Add a white-on-transparent drawable and pass `androidSmallIcon: '@drawable/ic_no
   behaviour; give it a new logical id. Logical ids must not end with `_v<number>`.
 - Deleting a channel also dismisses its visible notifications. If you declare a channel
   only part of the time, set `deleteRemovedChannels: false`.
-- Local notifications only; no remote sending. No scheduling or Live Updates.
+- Local notifications only; no remote sending. No Live Updates.
+- Scheduled notifications have no images, and keep the texts they were scheduled with: after
+  a language change, schedule them again with the same `id`.
+- After "Force stop" (some phones do this when the app is swiped away), Android shows no
+  scheduled notifications until the app is opened again. They are then restored.
+- The same happens after a **restart** on phones that block apps from starting by themselves,
+  such as Xiaomi (MIUI), unless the user allows "Autostart" for your app.
 - Pressing a button always opens the app; there is no background action or text reply.
 - `cancel(id)` works for notifications from `show()` and for data-only pushes that carry a
   `notification_id`. Other pushes can only be removed together, with `cancelAll()`.
