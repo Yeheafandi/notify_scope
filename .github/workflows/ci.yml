@@ -29,7 +29,8 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ matrix.flutter }}
+          # The action calls the newest release "any".
+          flutter-version: ${{ matrix.flutter == 'stable' && 'any' || matrix.flutter }}
           cache: true
       - run: flutter pub get
       - name: Check formatting

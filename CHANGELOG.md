@@ -16,6 +16,7 @@
 - **Fix:** a tap that restarts an app still listed in the recent apps is no longer
   handled twice.
 - Shorter README; details moved to `doc/`.
+- The example builds with Flutter 3.50.
 
 ## 0.2.1
 
