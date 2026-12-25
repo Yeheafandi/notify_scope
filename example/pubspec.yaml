@@ -1,0 +1,21 @@
+name: notify_scope_example
+description: Demo for notify_scope.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ">=3.12.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  notify_scope:
+    path: ../
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/parcel.png

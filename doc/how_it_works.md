@@ -1,0 +1,40 @@
+# How it works
+
+## How each runtime value behaves
+
+| Value | What Android allows | What the widget does |
+|---|---|---|
+| Channel **name / description** | Can change after creation | Re-registers the channel in place (language change) |
+| Channel **importance, sound, vibration, badge** | Frozen after creation; the user owns them | Creates a versioned channel (`orders_v2`) and deletes the old one (`deleteReplacedChannels`) |
+| **Removed channels** | Stay in the system settings until deleted | Deletes channels you no longer declare (`deleteRemovedChannels`) |
+| **Topics** | FCM: max 2000 per instance, rate limited (429), not on web | Diffs against the last applied set (persisted), sends only the difference, retries with back-off; subscribes again when the token changes |
+| **Routes** | n/a | Maps `data[routeKey]` to your handler for foreground, background and cold-start taps |
+
+Topics are for **public segments**. Messages for one user must target their token.
+
+## Why the background handler needs persistence
+
+The FCM background handler runs in its own isolate and cannot see your widget tree.
+After every reconciliation the widget stores a small snapshot (effective channel ids,
+names, importance, default channel, small icon) in `SharedPreferences`; the handler
+reads it back to display data-only messages.
+
+## What has been verified
+
+- Every call into `flutter_local_notifications` 22.3.3, `firebase_messaging`
+  17.1.0, `firebase_core` and `shared_preferences` was compiled by the Dart analyzer against
+  the **real sources** of Flutter stable and those packages (package, tests and example),
+  with the `flutter_lints` rules: no errors or warnings.
+- Unit tests (channel planning, topic diff/retry, payloads, background config) and widget
+  tests with fake plugins (start-up order, cold-start taps, channel changes, token refresh,
+  foreground and background messages, images, buttons, cancelling, error recovery,
+  no-Firebase mode) pass.
+- The example builds as a debug APK with and without a Firebase configuration.
+- On a phone (Xiaomi, Android 11): upgrading from an older version, language and behaviour
+  changes, images from an asset and from the network, `cancelAll()`, and taps with the app
+  open and with its process ended (buttons with the app closed: by sending their intent).
+- On the same phone with real FCM messages: data-only messages with image and buttons with
+  the app open, in the background and with its process ended; notification messages and
+  their taps; moving from one topic to another when the language changes.
+- **Not verified here:** the Android 13+ permission dialog and other manufacturers' phones.
+  Use the checklist in `SETUP_AR.md` on a real device.

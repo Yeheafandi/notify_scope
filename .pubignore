@@ -1,0 +1,15 @@
+# Replaces the root .gitignore when publishing to pub.dev.
+.dart_tool/
+.idea/
+.widget_preview/
+*.iml
+build/
+pubspec.lock
+
+# Personal Firebase configuration: every user runs `flutterfire configure`.
+example/firebase.json
+example/lib/firebase_options.dart
+google-services.json
+
+# Leftover of the default counter-app test.
+example/test/

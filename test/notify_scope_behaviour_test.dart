@@ -1,0 +1,404 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:notify_scope/notify_scope.dart';
+import 'package:notify_scope/src/local_notifications.dart';
+import 'package:notify_scope/src/push_messaging.dart';
+import 'package:notify_scope/src/store.dart';
+import 'package:notify_scope/src/topic_sync.dart';
+
+class _FakeLocal implements LocalNotifications {
+  final List<String> channelCalls = <String>[];
+  final List<({int id, String channel, String? title})> shown = [];
+  void Function(LocalTap tap)? onTap;
+  String? launch;
+  int initFailures = 0;
+  LocalTap? tapDuringInit;
+  Future<bool> Function() permission = () async => true;
+
+  @override
+  Future<void> initialize({
+    required String smallIcon,
+    void Function(LocalTap tap)? onTap,
+  }) async {
+    if (initFailures > 0) {
+      initFailures--;
+      throw StateError('init failed');
+    }
+    this.onTap = onTap;
+    final early = tapDuringInit;
+    if (early != null) onTap?.call(early);
+  }
+
+  @override
+  Future<void> createChannel(NotifyChannel channel, String effectiveId) async =>
+      channelCalls.add('+$effectiveId');
+
+  @override
+  Future<void> deleteChannel(String effectiveId) async =>
+      channelCalls.add('-$effectiveId');
+
+  @override
+  Future<void> show({
+    required int id,
+    required String effectiveChannelId,
+    required String channelName,
+    required NotifyImportance importance,
+    String? title,
+    String? body,
+    String? payload,
+    Uint8List? picture,
+    List<NotifyAction> actions = const [],
+  }) async => shown.add((id: id, channel: effectiveChannelId, title: title));
+
+  @override
+  Future<void> cancel(int id) async {}
+
+  @override
+  Future<void> cancelAll() async {}
+
+  @override
+  Future<bool> requestPermission() => permission();
+
+  @override
+  Future<bool> areEnabled() async => true;
+
+  @override
+  Future<void> openSettings() async {}
+
+  @override
+  Future<LocalTap?> launchTap() async =>
+      launch == null ? null : (payload: launch, actionId: null);
+}
+
+class _FakePush implements PushMessaging {
+  @override
+  bool isReady = false;
+
+  @override
+  Future<void> initialize(FirebaseOptions? options) async => isReady = true;
+
+  @override
+  void registerBackgroundHandler() {}
+
+  final StreamController<RemoteMessage> messages =
+      StreamController<RemoteMessage>.broadcast();
+  final StreamController<RemoteMessage> opened =
+      StreamController<RemoteMessage>.broadcast();
+  final StreamController<String> tokens = StreamController<String>.broadcast();
+  Future<String?> Function() token = () async => 'token-1';
+  RemoteMessage? initial;
+
+  @override
+  Stream<RemoteMessage> get onMessage => messages.stream;
+
+  @override
+  Stream<RemoteMessage> get onMessageOpenedApp => opened.stream;
+
+  @override
+  Stream<String> get onTokenRefresh => tokens.stream;
+
+  @override
+  Future<String?> getToken() => token();
+
+  @override
+  Future<RemoteMessage?> getInitialMessage() async => initial;
+}
+
+class _FakeTopics implements TopicBackend {
+  final List<String> calls = <String>[];
+  bool fail = false;
+
+  @override
+  Future<void> subscribe(String topic) async {
+    calls.add('+$topic');
+    if (fail) throw Exception('offline');
+  }
+
+  @override
+  Future<void> unsubscribe(String topic) async => calls.add('-$topic');
+}
+
+const _orders = NotifyChannel('orders', name: 'Orders');
+const _promos = NotifyChannel('promos', name: 'Promos');
+const _quietOrders = NotifyChannel(
+  'orders',
+  name: 'Orders',
+  importance: NotifyImportance.low,
+);
+
+void main() {
+  late _FakeLocal local;
+  late _FakePush push;
+  late _FakeTopics topics;
+  late List<NotifyTap> taps;
+  late List<String> errors;
+  final original = NotifyScopeServices.instance;
+
+  setUp(() {
+    local = _FakeLocal();
+    push = _FakePush();
+    topics = _FakeTopics();
+    taps = <NotifyTap>[];
+    errors = <String>[];
+    NotifyScopeServices.instance = NotifyScopeServices(
+      local: local,
+      push: push,
+      topics: topics,
+      store: MemoryNotifyStore(),
+    );
+  });
+  tearDown(() => NotifyScopeServices.instance = original);
+
+  Future<void> pumpScope(
+    WidgetTester tester, {
+    List<NotifyChannel> channels = const [_orders],
+    List<String> topicNames = const [],
+    bool askPermission = false,
+    bool deleteRemoved = true,
+    void Function(Object, StackTrace)? onError,
+    void Function(String)? onToken,
+  }) async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: NotifyScope(
+          channels: channels,
+          topics: topicNames,
+          routes: {'order': taps.add},
+          requestPermissionOnStart: askPermission,
+          deleteRemovedChannels: deleteRemoved,
+          onToken: onToken,
+          onError: onError ?? (error, _) => errors.add('$error'),
+          child: const Text('child'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  NotifyScopeController controller(WidgetTester tester) =>
+      NotifyScope.of(tester.element(find.text('child')));
+
+  group('cold-start tap', () {
+    testWidgets('does not wait for the permission dialog', (tester) async {
+      final dialog = Completer<bool>();
+      local
+        ..launch = '{"route":"order","id":"42"}'
+        ..permission = () => dialog.future;
+      await pumpScope(tester, askPermission: true);
+
+      expect(dialog.isCompleted, isFalse);
+      expect(taps.single.data['id'], '42');
+      expect(taps.single.fromColdStart, isTrue);
+    });
+
+    testWidgets('does not wait for the token', (tester) async {
+      push
+        ..isReady = true
+        ..initial = const RemoteMessage(data: {'route': 'order', 'id': '7'})
+        ..token = () => Completer<String?>().future;
+      await pumpScope(tester);
+
+      expect(taps.single.data['id'], '7');
+      expect(taps.single.source, NotifyTapSource.remoteMessage);
+    });
+
+    testWidgets('is delivered even when the channels are invalid', (
+      tester,
+    ) async {
+      local.launch = '{"route":"order"}';
+      await pumpScope(tester, channels: const [NotifyChannel('x', name: '')]);
+      expect(errors, hasLength(1));
+      expect(taps, hasLength(1));
+    });
+
+    testWidgets('reported as an event and as the launch tap: handled once', (
+      tester,
+    ) async {
+      const payload = '{"route":"order","id":"42"}';
+      local
+        ..launch = payload
+        ..tapDuringInit = (payload: payload, actionId: null);
+      await pumpScope(tester);
+      expect(taps, hasLength(1));
+      expect(taps.single.fromColdStart, isTrue);
+
+      local.onTap!((payload: payload, actionId: null));
+      expect(taps, hasLength(2), reason: 'later taps are separate');
+      expect(taps.last.fromColdStart, isFalse);
+    });
+
+    testWidgets('is delivered only once per process', (tester) async {
+      local.launch = '{"route":"order"}';
+      await pumpScope(tester);
+      await tester.pumpWidget(const SizedBox());
+      await pumpScope(tester);
+      expect(taps, hasLength(1));
+    });
+  });
+
+  group('network work', () {
+    testWidgets('a pending token does not delay channel changes', (
+      tester,
+    ) async {
+      push
+        ..isReady = true
+        ..token = () => Completer<String?>().future;
+      await pumpScope(tester);
+      await pumpScope(tester, channels: const [_quietOrders]);
+      expect(controller(tester).channelId('orders'), 'orders_v2');
+    });
+
+    testWidgets('failing topics do not delay channel changes', (tester) async {
+      push.isReady = true;
+      topics.fail = true;
+      await pumpScope(tester, topicNames: ['news']);
+      await pumpScope(
+        tester,
+        channels: const [_quietOrders],
+        topicNames: ['news'],
+      );
+      expect(controller(tester).channelId('orders'), 'orders_v2');
+      expect(errors, isEmpty, reason: 'topics are still being retried');
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 4));
+      expect(errors.single, contains('news'));
+    });
+
+    testWidgets('a refreshed token subscribes the topics again', (
+      tester,
+    ) async {
+      push.isReady = true;
+      final tokens = <String>[];
+      await pumpScope(tester, topicNames: ['news'], onToken: tokens.add);
+      expect(topics.calls, ['+news']);
+
+      push.tokens.add('token-2');
+      await tester.pumpAndSettle();
+      expect(tokens, ['token-1', 'token-2']);
+      expect(topics.calls, ['+news', '+news']);
+    });
+
+    testWidgets('foreground messages are shown on the requested channel', (
+      tester,
+    ) async {
+      push.isReady = true;
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      push.messages
+        ..add(const RemoteMessage(data: {'title': 'a', 'channel': 'promos'}))
+        ..add(const RemoteMessage(data: {'title': 'b'}));
+      await tester.pumpAndSettle();
+      expect(local.shown.map((n) => n.channel), ['promos', 'orders']);
+      expect(local.shown.map((n) => n.id).toSet(), hasLength(2));
+    });
+
+    testWidgets('nothing is listened to after dispose', (tester) async {
+      push.isReady = true;
+      await pumpScope(tester);
+      expect(push.messages.hasListener, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      expect(push.messages.hasListener, isFalse);
+      expect(push.opened.hasListener, isFalse);
+      expect(push.tokens.hasListener, isFalse);
+    });
+  });
+
+  group('show', () {
+    testWidgets('works once an invalid declaration is fixed', (tester) async {
+      await pumpScope(
+        tester,
+        channels: const [NotifyChannel('orders', name: '')],
+      );
+      await expectLater(
+        controller(tester).show('orders', title: 'a'),
+        throwsArgumentError,
+      );
+
+      await pumpScope(tester);
+      await controller(tester).show('orders', title: 'b');
+      expect(local.shown.single.title, 'b');
+    });
+
+    testWidgets('recovers when the first initialisation failed', (
+      tester,
+    ) async {
+      local.initFailures = 1;
+      await pumpScope(tester);
+      expect(errors.single, contains('init failed'));
+
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      await controller(tester).show('orders', title: 'a');
+      expect(local.shown, hasLength(1));
+      expect(local.onTap, isNotNull);
+    });
+
+    testWidgets('reports an undeclared channel and uses the default', (
+      tester,
+    ) async {
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      await controller(tester).show('ordrs', title: 'a');
+      expect(local.shown.single.channel, 'orders');
+      expect(errors.single, contains('ordrs'));
+      expect(errors.single, contains('orders, promos'));
+    });
+  });
+
+  group('channels', () {
+    testWidgets('a removed channel is deleted once and can come back', (
+      tester,
+    ) async {
+      await pumpScope(tester, channels: const [_orders, _promos]);
+      local.channelCalls.clear();
+
+      await pumpScope(tester);
+      expect(local.channelCalls, ['+orders', '-promos']);
+      local.channelCalls.clear();
+
+      await pumpScope(tester, channels: const [_quietOrders]);
+      expect(local.channelCalls, ['+orders_v2', '-orders']);
+      local.channelCalls.clear();
+
+      await pumpScope(tester, channels: const [_quietOrders, _promos]);
+      expect(local.channelCalls, ['+orders_v2', '+promos']);
+      local.channelCalls.clear();
+
+      await pumpScope(tester, channels: const [_quietOrders]);
+      expect(local.channelCalls, ['+orders_v2', '-promos']);
+    });
+
+    testWidgets('deleteRemovedChannels: false keeps them', (tester) async {
+      await pumpScope(
+        tester,
+        channels: const [_orders, _promos],
+        deleteRemoved: false,
+      );
+      await pumpScope(tester, deleteRemoved: false);
+      expect(local.channelCalls, isNot(contains('-promos')));
+    });
+  });
+
+  group('errors', () {
+    testWidgets('a missing Firebase is not an error', (tester) async {
+      await pumpScope(tester);
+      expect(errors, isEmpty);
+    });
+
+    testWidgets('a throwing onError does not stop later work', (tester) async {
+      void broken(Object error, StackTrace stack) => throw StateError('oops');
+      await pumpScope(
+        tester,
+        channels: const [NotifyChannel('orders', name: '')],
+        onError: broken,
+      );
+      await pumpScope(tester, onError: broken);
+      expect(controller(tester).channelIds, {'orders': 'orders'});
+    });
+  });
+}
